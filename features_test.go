@@ -86,3 +86,28 @@ func TestProbeStreams(t *testing.T) {
 		t.Logf("流 %d: %s %s lang=%s ch=%d", s.Index, s.Type, s.Codec, s.Language, s.Channels)
 	}
 }
+
+func TestDeleteOutput(t *testing.T) {
+	svc := &CompressService{}
+	dir := t.TempDir()
+
+	f := dir + "/out.mp4"
+	if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
+		t.Fatalf("准备文件失败: %v", err)
+	}
+	if err := svc.DeleteOutput(f); err != nil {
+		t.Fatalf("删除文件失败: %v", err)
+	}
+	if _, err := os.Stat(f); !os.IsNotExist(err) {
+		t.Fatal("文件应当已被删除")
+	}
+
+	// 目录必须拒绝删除，避免误传路径把文件夹清空
+	if err := svc.DeleteOutput(dir); err == nil {
+		t.Fatal("目录不应被删除")
+	}
+	// 空路径直接报错
+	if err := svc.DeleteOutput("  "); err == nil {
+		t.Fatal("空路径应当报错")
+	}
+}

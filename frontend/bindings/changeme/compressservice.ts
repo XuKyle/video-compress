@@ -51,6 +51,14 @@ export function CheckTools(): $CancellablePromise<string> {
 }
 
 /**
+ * DeleteOutput 删除本次压缩产出的文件（压缩后反而变大时，用它回收空间）。
+ * 只删单个文件，拒绝删除目录，避免误传路径时把文件夹清空。
+ */
+export function DeleteOutput(path: string): $CancellablePromise<void> {
+    return $Call.ByID(1169055659, path);
+}
+
+/**
  * LoadSettings 读取设置，首次运行或文件损坏时返回默认值。
  */
 export function LoadSettings(): $CancellablePromise<$models.AppSettings> {

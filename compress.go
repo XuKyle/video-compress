@@ -142,6 +142,25 @@ func (s *CompressService) PickOutputFile(defaultName string) (string, error) {
 	return path, nil
 }
 
+// DeleteOutput 删除本次压缩产出的文件（压缩后反而变大时，用它回收空间）。
+// 只删单个文件，拒绝删除目录，避免误传路径时把文件夹清空。
+func (s *CompressService) DeleteOutput(path string) error {
+	if strings.TrimSpace(path) == "" {
+		return fmt.Errorf("路径为空")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("文件不存在或已被移动")
+	}
+	if info.IsDir() {
+		return fmt.Errorf("目标是文件夹，已拒绝删除")
+	}
+	if err := os.Remove(path); err != nil {
+		return fmt.Errorf("删除失败: %w", err)
+	}
+	return nil
+}
+
 // Probe 读取指定视频的媒体信息，供前端选择文件后展示。
 func (s *CompressService) Probe(path string) (MediaInfo, error) {
 	return Probe(path)

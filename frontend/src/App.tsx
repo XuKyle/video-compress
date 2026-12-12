@@ -6,6 +6,7 @@ import {
   CheckHWEncoders,
   CheckPlatform,
   CheckTools,
+  DeleteOutput,
   LoadSettings,
   PickInputFiles,
   Probe,
@@ -110,6 +111,18 @@ function formatDuration(sec: number): string {
   const m = Math.floor((sec % 3600) / 60)
   const s = Math.floor(sec % 60)
   return h > 0 ? `${h}小时${String(m).padStart(2, '0')}分` : `${m}分${String(s).padStart(2, '0')}秒`
+}
+
+/** bitrateKbps 存的是 kbps，小于 1000 时按 kbps 显示，避免出现 816.5 Mbps 这种假数字 */
+function formatBitrate(kbps: number): string {
+  if (!kbps || kbps <= 0) return '—'
+  return kbps >= 1000 ? `${(kbps / 1000).toFixed(2)} Mbps` : `${Math.round(kbps)} kbps`
+}
+
+/** 每像素码率：判断源文件是否已经被压得很狠（<0.06 基本没有压缩空间了） */
+function bitsPerPixel(m: MediaInfo): number {
+  if (!m.width || !m.height || !m.fps || !m.bitrateKbps) return 0
+  return (m.bitrateKbps * 1000) / (m.width * m.height * m.fps)
 }
 
 function qualityText(q?: QualityScore | null): string {
@@ -255,6 +268,8 @@ function App() {
   const [dragging, setDragging] = useState(false)
   const [globalError, setGlobalError] = useState('')
   const [settingsLoaded, setSettingsLoaded] = useState(false)
+  // 删除输出需要二次确认：存 key 而不是布尔值，避免多个条目同时进入确认态
+  const [confirmDel, setConfirmDel] = useState<string | null>(null)
 
   const itemsRef = useRef<QueueItem[]>([])
   const seqRef = useRef(0)
@@ -465,6 +480,24 @@ function App() {
     setItems((prev) => prev.filter((i) => i.status === 'queued' || i.status === 'compressing'))
   }, [setItems])
 
+  // 输出比原文件大时，提供一键删除产物（第一次点击进入确认态，第二次才真删）
+  const handleDeleteOutput = useCallback(async (item: QueueItem) => {
+    if (!item.result) return
+    if (confirmDel !== item.key) {
+      setConfirmDel(item.key)
+      return
+    }
+    try {
+      await DeleteOutput(item.result.outputPath)
+      setItems((prev) => prev.filter((i) => i.key !== item.key))
+      setGlobalError('')
+    } catch (e) {
+      setGlobalError(`删除输出失败：${String((e as Error)?.message || e)}`)
+    } finally {
+      setConfirmDel(null)
+    }
+  }, [confirmDel, setItems])
+
   const handleTrial = useCallback(async (item: QueueItem) => {
     setItems((prev) => prev.map((i) => i.key === item.key ? { ...i, trialing: true, trial: undefined } : i))
     try {
@@ -629,9 +662,15 @@ function App() {
                             <span>{item.media.width}×{item.media.height}</span>
                             <span>{formatDuration(item.media.durationSec)}</span>
                             <span>{formatBytes(item.media.sizeBytes)}</span>
-                            {item.media.bitrateKbps > 0 && <span>{item.media.bitrateKbps.toFixed(1)} Mbps</span>}
+                            {item.media.bitrateKbps > 0 && <span>{formatBitrate(item.media.bitrateKbps)}</span>}
                             {item.media.videoCodec && <span>{item.media.videoCodec.toUpperCase()}</span>}
                           </div>
+                          {mode === 'quality' && item.status !== 'compressing' && bitsPerPixel(item.media) > 0 && bitsPerPixel(item.media) < 0.06 && (
+                            <div className="qwarn">
+                              源文件已经压得很狠了（{formatBitrate(item.media.bitrateKbps)} · {bitsPerPixel(item.media).toFixed(2)} bit/像素），
+                              画质模式重编码体积很可能不降反升；想让它更小就用「目标体积」或「高压缩」档。
+                            </div>
+                          )}
                           {(item.media.streams?.length || 0) > 2 && (
                             <div className="qstream-area">
                               <button className="btn-mini" onClick={() => setItems((prev) => prev.map((i) => i.key === item.key ? { ...i, showStreams: !i.showStreams } : i))} disabled={busy}>
@@ -666,12 +705,42 @@ function App() {
                               </div>
                             </div>
                           )}
-                          {item.status === 'done' && item.result && (
-                            <div className="qresult">
-                              <div>输出 {formatBytes(item.result.outputBytes)} · 节省 {((1 - item.result.ratio) * 100).toFixed(0)}% · 耗时 {formatDuration(item.result.durationSec)}</div>
-                              {qualityText(item.result.quality) && <div className="qquality">画质 {qualityText(item.result.quality)}</div>}
-                            </div>
-                          )}
+                          {item.status === 'done' && item.result && (() => {
+                            const r = item.result
+                            const grew = r.ratio >= 1
+                            return (
+                              <div className={`qresult ${grew ? 'grew' : ''}`}>
+                                <div>
+                                  输出 {formatBytes(r.outputBytes)} ·{' '}
+                                  {grew
+                                    ? `比原文件大 ${((r.ratio - 1) * 100).toFixed(0)}%`
+                                    : `节省 ${((1 - r.ratio) * 100).toFixed(0)}%`}
+                                  {' '}· 耗时 {formatDuration(r.durationSec)}
+                                </div>
+                                {grew && (
+                                  <div className="qresult-tip">
+                                    这个源文件本来码率就低，按「画质优先」重编码只会更占空间（CRF 保的是画质，不是体积）。
+                                    想变小请用「目标体积」模式或「高压缩」档；也可以删掉这个输出、继续用原文件。
+                                  </div>
+                                )}
+                                {qualityText(r.quality) && <div className="qquality">画质 {qualityText(r.quality)}</div>}
+                                {grew && (
+                                  <div className="qresult-actions">
+                                    <button
+                                      className={`btn-mini ${confirmDel === item.key ? 'danger' : ''}`}
+                                      onClick={() => void handleDeleteOutput(item)}
+                                      disabled={busy}
+                                    >
+                                      {confirmDel === item.key ? '确认删除输出' : '删除输出'}
+                                    </button>
+                                    {confirmDel === item.key && (
+                                      <button className="btn-mini" onClick={() => setConfirmDel(null)}>取消</button>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            )
+                          })()}
                           {item.trial && (
                             <div className="qtrial">
                               <b>试压结果</b>：20 秒样片 {formatBytes(item.trial.outputBytes)}（原片约 {formatBytes(item.trial.originalBytes)}）· 预估全片 {item.trial.estimatedMB.toFixed(2)} MB · {qualityText(item.trial.quality)}
@@ -692,6 +761,9 @@ function App() {
                   </section>
 
                   <div className="actionbar">
+                    <span className="note">
+                      {busy ? `已完成 ${doneCount} / ${items.length}` : '输出自动生成在同目录，按编码加后缀'}
+                    </span>
                     {busy ? (
                       <button className="btn-ghost" onClick={handleCancelAll}>取消全部</button>
                     ) : (
@@ -700,9 +772,6 @@ function App() {
                         开始压缩{queuedCount > 0 ? ` (${queuedCount})` : ''}
                       </button>
                     )}
-                    <span className="note">
-                      {busy ? `已完成 ${doneCount} / ${items.length}` : '输出自动生成在同目录，按编码加后缀'}
-                    </span>
                   </div>
                 </>
               )}
