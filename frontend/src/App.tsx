@@ -50,6 +50,9 @@ const PRESETS_AV1 = [
   { value: '8', label: '较快' }, { value: '6', label: '均衡' },
   { value: '4', label: '慢' }, { value: '2', label: '极慢' },
 ]
+const SPEED_LABEL: Record<string, string> = {
+  ultrafast: '极快', veryfast: '很快', fast: '快', medium: '均衡', slow: '慢', slower: '很慢',
+}
 
 type Codec = 'h265' | 'av1'
 type Mode = 'quality' | 'target'
@@ -79,6 +82,13 @@ interface Params {
   mode: Mode
   targetGB: string
   concurrency: number
+}
+
+interface SelOption {
+  value: string
+  label: string
+  desc?: string
+  disabled?: boolean
 }
 
 const DEFAULT_PARAMS: Params = {
@@ -114,6 +124,72 @@ const STATUS_LABEL: Record<ItemStatus, string> = {
   queued: '排队中', compressing: '压缩中', done: '完成', error: '失败', cancelled: '已取消',
 }
 
+/** 自定义下拉：替换原生 select，样式可控、支持项内删除。 */
+function Selector({
+  value, options, onChange, placeholder, onDelete, disabled,
+}: {
+  value: string
+  options: SelOption[]
+  onChange: (v: string) => void
+  placeholder?: string
+  onDelete?: (v: string) => void
+  disabled?: boolean
+}) {
+  const [open, setOpen] = useState(false)
+  const boxRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onDoc = (e: MouseEvent) => {
+      if (boxRef.current && !boxRef.current.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', onDoc)
+    return () => document.removeEventListener('mousedown', onDoc)
+  }, [open])
+
+  const cur = options.find((o) => o.value === value)
+
+  return (
+    <div className="sel" ref={boxRef}>
+      <button
+        type="button"
+        className={`sel-btn ${open ? 'open' : ''}`}
+        disabled={disabled}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className="sel-val">{cur ? cur.label : (placeholder || '请选择')}</span>
+        <svg className="sel-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+          <path d="M6 9l6 6 6-6" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+      {open && (
+        <div className="sel-menu" role="listbox">
+          {options.map((o) => (
+            <div
+              key={o.value}
+              role="option"
+              aria-selected={o.value === value}
+              className={`sel-item ${o.value === value ? 'on' : ''} ${o.disabled ? 'dis' : ''}`}
+              onClick={() => { if (o.disabled) return; onChange(o.value); setOpen(false) }}
+            >
+              <span className="sel-item-main">{o.label}</span>
+              {o.desc && <span className="sel-item-desc">{o.desc}</span>}
+              {onDelete && o.value !== '' && !o.disabled && (
+                <button
+                  type="button"
+                  className="sel-del"
+                  title="删除此档位"
+                  onClick={(e) => { e.stopPropagation(); onDelete(o.value) }}
+                >×</button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function App() {
   const [tools, setTools] = useState<string | null>(null)
   const [toolsErr, setToolsErr] = useState('')
@@ -131,6 +207,8 @@ function App() {
   const [targetGB, setTargetGB] = useState(DEFAULT_PARAMS.targetGB)
   const [concurrency, setConcurrency] = useState(DEFAULT_PARAMS.concurrency)
   const [presets, setPresets] = useState<UserPreset[]>([])
+  const [selectedPreset, setSelectedPreset] = useState('')
+  const [savingPreset, setSavingPreset] = useState(false)
   const [presetName, setPresetName] = useState('')
   const [dragging, setDragging] = useState(false)
   const [globalError, setGlobalError] = useState('')
@@ -140,6 +218,7 @@ function App() {
   const seqRef = useRef(0)
   const eventBufferRef = useRef<Map<string, Array<(key: string) => void>>>(new Map())
   const paramsRef = useRef<Params>(DEFAULT_PARAMS)
+  const skipPresetResetRef = useRef(false)
   paramsRef.current = { codec, quality, presetIdx, audioMode, hardware, hwEncoder, mode, targetGB, concurrency }
 
   const setItems = useCallback((updater: (prev: QueueItem[]) => QueueItem[]) => {
@@ -158,6 +237,15 @@ function App() {
       eventBufferRef.current.set(taskId, list)
     }
   }, [])
+
+  // 参数被手改 → 已偏离已存档位，回到「自定义参数」
+  useEffect(() => {
+    if (skipPresetResetRef.current) {
+      skipPresetResetRef.current = false
+      return
+    }
+    setSelectedPreset('')
+  }, [codec, quality, presetIdx, audioMode, hardware, hwEncoder, mode, targetGB])
 
   // 参数变化时保存设置（去重 + 延迟，避免拖动输入时频繁写盘）
   useEffect(() => {
@@ -361,6 +449,25 @@ function App() {
     setItems((prev) => prev.map((i) => i.key === item.key ? { ...i, keepStreams: next } : i))
   }, [setItems])
 
+  const applyPreset = useCallback((p: UserPreset) => {
+    skipPresetResetRef.current = true
+    setCodec(p.codec === 'av1' ? 'av1' : 'h265')
+    setQuality(p.quality)
+    setPresetIdx(p.presetIdx)
+    setAudioMode(p.audioMode)
+    setHardware(!!p.hardware)
+    setHWEncoder(p.hwEncoder || '')
+    setMode(p.mode === 'target' ? 'target' : 'quality')
+    setTargetGB(p.targetGB || '2.5')
+    setSelectedPreset(p.name)
+  }, [])
+
+  const handlePresetSelect = useCallback((name: string) => {
+    if (!name) { setSelectedPreset(''); return }
+    const p = presets.find((x) => x.name === name)
+    if (p) applyPreset(p)
+  }, [presets, applyPreset])
+
   const savePreset = useCallback(() => {
     const name = presetName.trim()
     if (!name) return
@@ -371,18 +478,14 @@ function App() {
       mode: p.mode, targetGB: p.targetGB,
     }
     setPresets((prev) => [...prev.filter((x) => x.name !== name), preset])
+    setSelectedPreset(name)
     setPresetName('')
-  }, [])
+    setSavingPreset(false)
+  }, [presetName])
 
-  const applyPreset = useCallback((p: UserPreset) => {
-    setCodec(p.codec === 'av1' ? 'av1' : 'h265')
-    setQuality(p.quality)
-    setPresetIdx(p.presetIdx)
-    setAudioMode(p.audioMode)
-    setHardware(!!p.hardware)
-    setHWEncoder(p.hwEncoder || '')
-    setMode(p.mode === 'target' ? 'target' : 'quality')
-    setTargetGB(p.targetGB || '2.5')
+  const deletePreset = useCallback((name: string) => {
+    setPresets((prev) => prev.filter((x) => x.name !== name))
+    setSelectedPreset((cur) => (cur === name ? '' : cur))
   }, [])
 
   const busy = items.some((i) => i.status === 'compressing')
@@ -393,6 +496,30 @@ function App() {
   const canStart = queuedCount > 0 && !!tools && encoders.length > 0
   const hwAvailable = hardware && hwEncoders.length > 0
   const osName = platform?.os === 'windows' ? 'Windows' : platform?.os === 'linux' ? 'Linux' : 'macOS'
+
+  const presetOptions: SelOption[] = [
+    { value: '', label: '自定义参数', desc: '当前未套用档位' },
+    ...(presets.length === 0
+      ? [{ value: '__none', label: '还没有保存的档位', desc: '点右侧「+ 保存」创建', disabled: true }]
+      : presets.map((p) => ({
+          value: p.name,
+          label: p.name,
+          desc: `${p.codec === 'av1' ? 'AV1' : 'H.265'} · ${p.mode === 'target' ? `目标 ${p.targetGB} GB` : `CRF ${(p.codec === 'av1' ? CRF_AV1 : CRF_H265)[p.quality] ?? '—'}`}`,
+        }))),
+  ]
+  const speedOptions: SelOption[] = codec === 'av1'
+    ? PRESETS_AV1.map((p, i) => ({ value: String(i), label: p.label, desc: `preset ${p.value}` }))
+    : PRESETS_H265.map((p, i) => ({ value: String(i), label: SPEED_LABEL[p] || p, desc: p }))
+  const audioOptions: SelOption[] = [
+    { value: 'copy', label: '原样保留', desc: '不重新编码' },
+    { value: 'aac', label: '转 AAC 128k', desc: '兼容性更好' },
+    { value: 'none', label: '移除音轨' },
+  ]
+  const concurrencyOptions: SelOption[] = [
+    { value: '1', label: '1 个' },
+    { value: '2', label: '2 个', desc: '推荐' },
+    { value: '4', label: '4 个', desc: '吃 CPU' },
+  ]
 
   return (
     <div
@@ -421,160 +548,190 @@ function App() {
         <div className="wrap">
           {globalError && <div className="global-error">{globalError}</div>}
 
-          {items.length === 0 ? (
-            <div
-              className={`dropzone ${dragging ? 'dragging' : ''}`}
-              onClick={handlePick}
-              onDragOver={(e) => { e.preventDefault(); setDragging(true) }}
-              onDragLeave={() => setDragging(false)}
-              onDrop={handleDrop}
-            >
-              <div className="drop-icon">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-                  <path d="M12 16V4M12 4L7 9M12 4l5 5" strokeLinecap="round" strokeLinejoin="round" />
-                  <path d="M4 15v3a2 2 0 002 2h12a2 2 0 002-2v-3" strokeLinecap="round" />
-                </svg>
-              </div>
-              <h2>选择要压缩的视频</h2>
-              <p>支持多选 · 拖拽文件到窗口任意位置，或 <span className="link">点击选择</span></p>
-            </div>
-          ) : (
-            <>
-              <section className="section file-section">
-                <div className="section-head">
-                  <h3 className="section-title">文件队列 <span className="count">{items.length}</span></h3>
-                  <div className="head-actions">
-                    <button className="btn-mini" onClick={handlePick} disabled={busy}>+ 添加</button>
-                    <button className="btn-mini" onClick={handleClearFinished} disabled={busy}>清除已完成</button>
+          <div className="layout">
+            <div className={`col-main ${items.length ? 'has-items' : ''}`}>
+              {items.length === 0 ? (
+                <div
+                  className={`dropzone empty ${dragging ? 'dragging' : ''}`}
+                  onClick={handlePick}
+                  onDragOver={(e) => { e.preventDefault(); setDragging(true) }}
+                  onDragLeave={() => setDragging(false)}
+                  onDrop={handleDrop}
+                >
+                  <div className="drop-icon">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                      <path d="M12 16V4M12 4L7 9M12 4l5 5" strokeLinecap="round" strokeLinejoin="round" />
+                      <path d="M4 15v3a2 2 0 002 2h12a2 2 0 002-2v-3" strokeLinecap="round" />
+                    </svg>
                   </div>
+                  <h2>拖入视频开始压缩</h2>
+                  <p>支持多选 · 拖到窗口任意位置，或 <span className="link">点击选择文件</span></p>
+                  <p className="drop-hint">右侧可先调好参数再拖文件，设置会自动记住</p>
                 </div>
-                <div className="queue">
-                  {items.map((item) => (
-                    <div key={item.key} className={`qitem ${item.status}`}>
-                      <div className="qtop">
-                        <div className="qname" title={item.media.path}>{item.media.name}</div>
-                        <span className={`badge ${item.status}`}>{STATUS_LABEL[item.status]}</span>
-                        <button className="qremove" onClick={() => handleRemove(item)} disabled={item.status === 'compressing'}>×</button>
+              ) : (
+                <>
+                  <section className="panel">
+                    <div className="section-head">
+                      <h3 className="section-title">文件队列 <span className="count">{items.length}</span></h3>
+                      <div className="head-actions">
+                        <button className="btn-mini" onClick={handlePick} disabled={busy}>+ 添加</button>
+                        <button className="btn-mini" onClick={handleClearFinished} disabled={busy}>清除已完成</button>
                       </div>
-                      <div className="qspecs">
-                        <span>{item.media.width}×{item.media.height}</span>
-                        <span>{formatDuration(item.media.durationSec)}</span>
-                        <span>{formatBytes(item.media.sizeBytes)}</span>
-                        {item.media.bitrateKbps > 0 && <span>{item.media.bitrateKbps.toFixed(1)} Mbps</span>}
-                        {item.media.videoCodec && <span>{item.media.videoCodec.toUpperCase()}</span>}
-                      </div>
-                      {(item.media.streams?.length || 0) > 2 && (
-                        <div className="qstream-area">
-                          <button className="btn-mini" onClick={() => setItems((prev) => prev.map((i) => i.key === item.key ? { ...i, showStreams: !i.showStreams } : i))} disabled={busy}>
-                            {item.showStreams ? '收起轨道' : `轨道 ${(item.media.streams || []).filter((s) => s.type !== 'video').length} 条`}
-                          </button>
-                          {item.showStreams && (
-                            <div className="stream-list">
-                              {(item.media.streams || []).filter((s) => s.type !== 'video').map((s) => {
-                                const keep = item.keepStreams && item.keepStreams.length
-                                  ? item.keepStreams.includes(s.index) : true
-                                return (
-                                  <label key={s.index} className="stream-row">
-                                    <input type="checkbox" checked={keep} onChange={() => toggleStream(item, s)} disabled={busy} />
-                                    <span className="stream-tag">{s.type === 'audio' ? '音频' : '字幕'}</span>
-                                    <span>#{s.index} {s.codec}{s.channels ? ` · ${s.channels}ch` : ''}{s.language && s.language !== 'und' ? ` · ${s.language}` : ''}</span>
-                                    {s.title && <span className="stream-title">{s.title}</span>}
-                                  </label>
-                                )
-                              })}
-                              <div className="hint-line">取消勾选即剔除该轨；字幕会以 mov_text 封装进 MP4</div>
+                    </div>
+                    <div className="queue">
+                      {items.map((item) => (
+                        <div key={item.key} className={`qitem ${item.status}`}>
+                          <div className="qtop">
+                            <div className="qname" title={item.media.path}>{item.media.name}</div>
+                            <span className={`badge ${item.status}`}>{STATUS_LABEL[item.status]}</span>
+                            <button className="qremove" onClick={() => handleRemove(item)} disabled={item.status === 'compressing'}>×</button>
+                          </div>
+                          <div className="qspecs">
+                            <span>{item.media.width}×{item.media.height}</span>
+                            <span>{formatDuration(item.media.durationSec)}</span>
+                            <span>{formatBytes(item.media.sizeBytes)}</span>
+                            {item.media.bitrateKbps > 0 && <span>{item.media.bitrateKbps.toFixed(1)} Mbps</span>}
+                            {item.media.videoCodec && <span>{item.media.videoCodec.toUpperCase()}</span>}
+                          </div>
+                          {(item.media.streams?.length || 0) > 2 && (
+                            <div className="qstream-area">
+                              <button className="btn-mini" onClick={() => setItems((prev) => prev.map((i) => i.key === item.key ? { ...i, showStreams: !i.showStreams } : i))} disabled={busy}>
+                                {item.showStreams ? '收起轨道' : `轨道 ${(item.media.streams || []).filter((s) => s.type !== 'video').length} 条`}
+                              </button>
+                              {item.showStreams && (
+                                <div className="stream-list">
+                                  {(item.media.streams || []).filter((s) => s.type !== 'video').map((s) => {
+                                    const keep = item.keepStreams && item.keepStreams.length
+                                      ? item.keepStreams.includes(s.index) : true
+                                    return (
+                                      <label key={s.index} className="stream-row">
+                                        <input type="checkbox" checked={keep} onChange={() => toggleStream(item, s)} disabled={busy} />
+                                        <span className="stream-tag">{s.type === 'audio' ? '音频' : '字幕'}</span>
+                                        <span>#{s.index} {s.codec}{s.channels ? ` · ${s.channels}ch` : ''}{s.language && s.language !== 'und' ? ` · ${s.language}` : ''}</span>
+                                        {s.title && <span className="stream-title">{s.title}</span>}
+                                      </label>
+                                    )
+                                  })}
+                                  <div className="hint-line">取消勾选即剔除该轨；字幕以 mov_text 封装进 MP4</div>
+                                </div>
+                              )}
                             </div>
                           )}
+                          {item.status === 'compressing' && item.progress && (
+                            <div className="qprogress">
+                              <div className="qtrack"><div className="qfill" style={{ width: `${item.progress.percent}%` }} /></div>
+                              <div className="qmeta">
+                                <span>{item.progress.percent.toFixed(1)}%</span>
+                                <span>{item.progress.speed || '—'}</span>
+                                <span>剩余 {formatDuration(item.progress.remainingSec)}</span>
+                              </div>
+                            </div>
+                          )}
+                          {item.status === 'done' && item.result && (
+                            <div className="qresult">
+                              <div>输出 {formatBytes(item.result.outputBytes)} · 节省 {((1 - item.result.ratio) * 100).toFixed(0)}% · 耗时 {formatDuration(item.result.durationSec)}</div>
+                              {qualityText(item.result.quality) && <div className="qquality">画质 {qualityText(item.result.quality)}</div>}
+                            </div>
+                          )}
+                          {item.trial && (
+                            <div className="qtrial">
+                              <b>试压结果</b>：20 秒样片 {formatBytes(item.trial.outputBytes)}（原片约 {formatBytes(item.trial.originalBytes)}）· 预估全片 {item.trial.estimatedMB.toFixed(2)} MB · {qualityText(item.trial.quality)}
+                            </div>
+                          )}
+                          {item.trialing && <div className="qtrial pending">试压中…</div>}
+                          {(item.status === 'error' || item.status === 'cancelled') && (
+                            <div className="qresult err">{item.status === 'cancelled' ? '已取消' : (item.errorMsg || '压缩失败')}</div>
+                          )}
+                          {item.status !== 'compressing' && (
+                            <button className="btn-mini trial-btn" onClick={() => void handleTrial(item)} disabled={item.trialing}>
+                              {item.trialing ? '试压中…' : '试压 20 秒'}
+                            </button>
+                          )}
                         </div>
-                      )}
-                      {item.status === 'compressing' && item.progress && (
-                        <div className="qprogress">
-                          <div className="qtrack"><div className="qfill" style={{ width: `${item.progress.percent}%` }} /></div>
-                          <div className="qmeta">
-                            <span>{item.progress.percent.toFixed(1)}%</span>
-                            <span>{item.progress.speed || '—'}</span>
-                            <span>剩余 {formatDuration(item.progress.remainingSec)}</span>
-                          </div>
-                        </div>
-                      )}
-                      {item.status === 'done' && item.result && (
-                        <div className="qresult">
-                          <div>输出 {formatBytes(item.result.outputBytes)} · 节省 {((1 - item.result.ratio) * 100).toFixed(0)}% · 耗时 {formatDuration(item.result.durationSec)}</div>
-                          {qualityText(item.result.quality) && <div className="qquality">画质 {qualityText(item.result.quality)}</div>}
-                        </div>
-                      )}
-                      {item.trial && (
-                        <div className="qtrial">
-                          <b>试压结果</b>：20 秒样片 {formatBytes(item.trial.outputBytes)}（原片约 {formatBytes(item.trial.originalBytes)}）· 预估全片 {item.trial.estimatedMB.toFixed(2)} MB · {qualityText(item.trial.quality)}
-                        </div>
-                      )}
-                      {item.trialing && <div className="qtrial pending">试压中…</div>}
-                      {(item.status === 'error' || item.status === 'cancelled') && (
-                        <div className="qresult err">{item.status === 'cancelled' ? '已取消' : (item.errorMsg || '压缩失败')}</div>
-                      )}
-                      {item.status !== 'compressing' && (
-                        <button className="btn-mini trial-btn" onClick={() => void handleTrial(item)} disabled={item.trialing}>
-                          {item.trialing ? '试压中…' : '试压 20 秒'}
-                        </button>
-                      )}
+                      ))}
                     </div>
-                  ))}
-                </div>
-              </section>
+                  </section>
 
-              <section className="section">
-                <h3 className="section-title"><span className="num">1</span>自定义档位</h3>
-                <div className="preset-row">
-                  <select value="" onChange={(e) => {
-                    const p = presets.find((x) => x.name === e.target.value)
-                    if (p) applyPreset(p)
-                  }} disabled={busy}>
-                    <option value="">选择已保存的档位…</option>
-                    {presets.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
-                  </select>
-                  <input type="text" placeholder="档位名称" value={presetName}
-                    onChange={(e) => setPresetName(e.target.value)} disabled={busy} />
-                  <button className="btn-mini" onClick={savePreset} disabled={busy || !presetName.trim()}>保存当前</button>
-                  <button className="btn-mini danger" onClick={() => {
-                    const sel = presets.find((x) => x.name === presetName)
-                    if (sel) setPresets((prev) => prev.filter((x) => x.name !== presetName))
-                  }} disabled={busy || !presets.some((x) => x.name === presetName)}>删除</button>
-                </div>
-                <div className="hint-line">参数改动会自动记住，下次打开直接沿用</div>
-              </section>
+                  <div className="actionbar">
+                    {busy ? (
+                      <button className="btn-ghost" onClick={handleCancelAll}>取消全部</button>
+                    ) : (
+                      <button className="btn-primary" onClick={handleStart} disabled={!canStart}>
+                        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z" /></svg>
+                        开始压缩{queuedCount > 0 ? ` (${queuedCount})` : ''}
+                      </button>
+                    )}
+                    <span className="note">
+                      {busy ? `已完成 ${doneCount} / ${items.length}` : '输出自动生成在同目录，按编码加后缀'}
+                    </span>
+                  </div>
+                </>
+              )}
+            </div>
 
-              <section className="section">
-                <h3 className="section-title"><span className="num">2</span>编码格式</h3>
-                <div className="seg">
-                  <button className={codec === 'h265' ? 'active' : ''} onClick={() => { setCodec('h265'); setHardware(false) }} disabled={busy || !encH265}>
-                    H.265 / HEVC<span className="seg-sub">兼容性最佳 · 默认</span>
-                  </button>
-                  <button className={codec === 'av1' ? 'active' : ''} onClick={() => setCodec('av1')} disabled={busy || !encAv1}>
-                    AV1<span className="seg-sub">同画质省约 15–20% · 较慢</span>
-                  </button>
+            <div className="col-side">
+              <section className="panel params-panel">
+                <div className="preset-bar">
+                  <Selector
+                    value={selectedPreset}
+                    options={presetOptions}
+                    onChange={handlePresetSelect}
+                    onDelete={deletePreset}
+                    placeholder="套用已存档位"
+                    disabled={busy}
+                  />
+                  <button
+                    className={`btn-mini ${savingPreset ? 'on' : ''}`}
+                    onClick={() => { setSavingPreset((v) => !v); setPresetName('') }}
+                    disabled={busy}
+                  >{savingPreset ? '取消' : '+ 保存'}</button>
                 </div>
-                {!encAv1 && <div className="hint-line">本机 ffmpeg 未编译 AV1 编码器，H.265 不受影响</div>}
-              </section>
+                {savingPreset && (
+                  <div className="preset-save">
+                    <input
+                      type="text"
+                      autoFocus
+                      placeholder="档位名称，如「番剧省空间」"
+                      value={presetName}
+                      onChange={(e) => setPresetName(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === 'Enter') savePreset() }}
+                    />
+                    <button className="btn-mini primary" onClick={savePreset} disabled={!presetName.trim()}>确定</button>
+                  </div>
+                )}
 
-              <section className="section">
-                <h3 className="section-title"><span className="num">3</span>压缩方式</h3>
-                <div className="seg">
-                  <button className={mode === 'quality' ? 'active' : ''} onClick={() => setMode('quality')} disabled={busy}>
-                    按质量<span className="seg-sub">推荐，自动分配码率</span>
-                  </button>
-                  <button className={mode === 'target' ? 'active' : ''} onClick={() => setMode('target')} disabled={busy}>
-                    按目标体积<span className="seg-sub">两遍编码，每文件单独计算</span>
-                  </button>
+                <div className="divider" />
+
+                <div className="pgroup">
+                  <div className="pgroup-label">编码格式</div>
+                  <div className="seg">
+                    <button className={codec === 'h265' ? 'active' : ''} onClick={() => { setCodec('h265'); setHardware(false) }} disabled={busy || !encH265}>
+                      H.265<span className="seg-sub">兼容最佳 · 默认</span>
+                    </button>
+                    <button className={codec === 'av1' ? 'active' : ''} onClick={() => setCodec('av1')} disabled={busy || !encAv1}>
+                      AV1<span className="seg-sub">省 15–20% · 较慢</span>
+                    </button>
+                  </div>
+                  {!encAv1 && <div className="hint-line">本机 ffmpeg 无 AV1 编码器</div>}
                 </div>
-              </section>
 
-              <section className="section">
-                <h3 className="section-title"><span className="num">4</span>编码参数</h3>
+                <div className="pgroup">
+                  <div className="pgroup-label">压缩方式</div>
+                  <div className="seg">
+                    <button className={mode === 'quality' ? 'active' : ''} onClick={() => setMode('quality')} disabled={busy}>
+                      按质量<span className="seg-sub">自动分配码率</span>
+                    </button>
+                    <button className={mode === 'target' ? 'active' : ''} onClick={() => setMode('target')} disabled={busy}>
+                      按体积<span className="seg-sub">两遍编码</span>
+                    </button>
+                  </div>
+                </div>
+
                 {mode === 'quality' ? (
-                  <div className="field">
-                    <div className="field-label">
-                      <span>画质档位</span>
-                      <span className="hint">{codec === 'av1' ? `AV1 CRF ${CRF_AV1[quality]}` : `x265 CRF ${CRF_H265[quality]}`} · 越小越清晰</span>
+                  <div className="pgroup">
+                    <div className="pgroup-label">
+                      画质档位
+                      <span className="plabel-hint">{codec === 'av1' ? `CRF ${CRF_AV1[quality]}` : `CRF ${CRF_H265[quality]}`}</span>
                     </div>
                     <div className="seg">
                       {QUALITY_TIERS.map((t, idx) => (
@@ -585,90 +742,73 @@ function App() {
                     </div>
                   </div>
                 ) : (
-                  <div className="field">
-                    <div className="field-label">
-                      <span>每个文件的目标大小</span>
-                      <span className="hint">两遍编码，可能不够精确</span>
+                  <div className="pgroup">
+                    <div className="pgroup-label">
+                      每个文件目标大小
+                      <span className="plabel-hint">两遍编码</span>
                     </div>
                     <div className="target-box">
                       <input type="number" min="0.1" max="100" step="0.1" value={targetGB}
                         onChange={(e) => setTargetGB(e.target.value)} disabled={busy} />
                       <span className="unit">GB</span>
                     </div>
-                    <div className="target-estimate">体积按每个文件的时长单独换算码率，长片更准</div>
+                    <div className="hint-line">按每个文件时长单独换算码率</div>
                   </div>
                 )}
 
-                <div className="field row">
-                  <div>
-                    <div className="field-label"><span>编码速度</span></div>
-                    <select value={presetIdx} onChange={(e) => setPresetIdx(Number(e.target.value))} disabled={busy || hwAvailable}>
-                      {(codec === 'av1' ? PRESETS_AV1.map((p, i) => ({ value: p.value, label: p.label, idx: i })) : PRESETS_H265.map((p, i) => ({ value: p, label: p, idx: i }))).map((p) => (
-                        <option key={p.idx} value={p.idx}>{p.label}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <div className="field-label"><span>音轨</span></div>
-                    <select value={audioMode} onChange={(e) => setAudioMode(e.target.value)} disabled={busy}>
-                      <option value="copy">原样保留</option>
-                      <option value="aac">转 AAC 128k</option>
-                      <option value="none">移除音轨</option>
-                    </select>
-                  </div>
-                  <div>
-                    <div className="field-label"><span>同时压缩</span></div>
-                    <select value={concurrency} onChange={(e) => setConcurrency(Number(e.target.value))} disabled={busy}>
-                      <option value={1}>1 个</option>
-                      <option value={2}>2 个（推荐）</option>
-                      <option value={4}>4 个（吃 CPU）</option>
-                    </select>
+                <div className="pgroup">
+                  <div className="grid-3">
+                    <div>
+                      <div className="plabel">编码速度</div>
+                      <Selector
+                        value={String(presetIdx)}
+                        options={speedOptions}
+                        onChange={(v) => setPresetIdx(Number(v))}
+                        disabled={busy || hwAvailable}
+                      />
+                    </div>
+                    <div>
+                      <div className="plabel">音轨</div>
+                      <Selector value={audioMode} options={audioOptions} onChange={setAudioMode} disabled={busy} />
+                    </div>
+                    <div>
+                      <div className="plabel">同时压缩</div>
+                      <Selector value={String(concurrency)} options={concurrencyOptions} onChange={(v) => setConcurrency(Number(v))} disabled={busy} />
+                    </div>
                   </div>
                 </div>
 
                 {codec === 'h265' && hwEncoders.length > 0 && (
-                  <div className="field">
-                    <div className="toggle-row">
-                      <div className="label">
+                  <div className="pgroup hw-group">
+                    <label className="switch-row">
+                      <span className="switch-label">
                         硬件加速
-                        <small>更快但体积略大；开启后不支持两遍编码</small>
-                      </div>
-                      <label className="switch">
+                        <small>更快但体积略大 · 不支持两遍编码</small>
+                      </span>
+                      <span className="switch">
                         <input type="checkbox" checked={hardware}
                           onChange={(e) => setHardware(e.target.checked)} disabled={busy || mode === 'target'} />
                         <span className="slider" />
-                      </label>
-                    </div>
+                      </span>
+                    </label>
                     {hardware && (
-                      <div className="field" style={{ marginTop: 10 }}>
-                        <div className="field-label"><span>硬件编码器</span></div>
-                        <select value={hwEncoder} onChange={(e) => setHWEncoder(e.target.value)} disabled={busy || mode === 'target'}>
-                          {hwEncoders.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
-                        </select>
+                      <div className="hw-picker">
+                        <Selector
+                          value={hwEncoder}
+                          options={hwEncoders.map((h) => ({ value: h.id, label: h.name }))}
+                          onChange={setHWEncoder}
+                          disabled={busy || mode === 'target'}
+                        />
                       </div>
                     )}
                   </div>
                 )}
                 {codec === 'h265' && hwEncoders.length === 0 && (
-                  <div className="hint-line">本机 ffmpeg 未编译硬件 H.265 编码器，使用 CPU 软编码</div>
+                  <div className="hint-line">本机无硬件 H.265 编码器，使用 CPU 软编码</div>
                 )}
               </section>
-
-              <div className="actionbar">
-                {busy ? (
-                  <button className="btn-ghost" onClick={handleCancelAll}>取消全部</button>
-                ) : (
-                  <button className="btn-primary" onClick={handleStart} disabled={!canStart}>
-                    <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z" /></svg>
-                    开始压缩{queuedCount > 0 ? ` (${queuedCount})` : ''}
-                  </button>
-                )}
-                <span className="note">
-                  {busy ? `已完成 ${doneCount} / ${items.length}` : '输出文件自动生成在同目录，按编码格式加后缀'}
-                </span>
-              </div>
-            </>
-          )}
+            </div>
+          </div>
         </div>
       </main>
 
