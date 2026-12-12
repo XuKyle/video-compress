@@ -136,6 +136,10 @@ function Selector({
   disabled?: boolean
 }) {
   const [open, setOpen] = useState(false)
+  // 菜单展开方向与对齐方式按实际可用空间算，避免贴底/贴右被裁掉。
+  const [dropUp, setDropUp] = useState(false)
+  const [alignRight, setAlignRight] = useState(false)
+  const [maxHeight, setMaxHeight] = useState<number | undefined>(undefined)
   const boxRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -143,9 +147,40 @@ function Selector({
     const onDoc = (e: MouseEvent) => {
       if (boxRef.current && !boxRef.current.contains(e.target as Node)) setOpen(false)
     }
+    // 滚动或缩放后菜单会错位，直接关掉比重新定位更稳。
+    const onScroll = () => setOpen(false)
     document.addEventListener('mousedown', onDoc)
-    return () => document.removeEventListener('mousedown', onDoc)
+    window.addEventListener('resize', onScroll)
+    document.addEventListener('scroll', onScroll, true)
+    return () => {
+      document.removeEventListener('mousedown', onDoc)
+      window.removeEventListener('resize', onScroll)
+      document.removeEventListener('scroll', onScroll, true)
+    }
   }, [open])
+
+  const toggle = () => {
+    if (open) { setOpen(false); return }
+    const btn = boxRef.current?.querySelector('.sel-btn')
+    if (btn) {
+      const r = btn.getBoundingClientRect()
+      // 绝对定位的菜单会被最近的滚动祖先（.main）裁剪，所以拿它当边界而不是整个窗口。
+      const clamp = (boxRef.current?.closest('.main') as HTMLElement | null)?.getBoundingClientRect()
+      const top = clamp ? clamp.top : 0
+      const bottom = clamp ? clamp.bottom : window.innerHeight
+      const right = clamp ? clamp.right : window.innerWidth
+      const gap = 8
+      // 预估菜单高度：每项约 36px
+      const want = Math.min(260, options.length * 36 + 10)
+      const spaceBelow = bottom - r.bottom - gap
+      const spaceAbove = r.top - top - gap
+      const up = spaceBelow < want && spaceAbove > spaceBelow
+      setDropUp(up)
+      setMaxHeight(Math.min(want, Math.max(88, up ? spaceAbove : spaceBelow)))
+      setAlignRight(r.left + Math.max(r.width, 216) > right - 10)
+    }
+    setOpen(true)
+  }
 
   const cur = options.find((o) => o.value === value)
 
@@ -155,7 +190,7 @@ function Selector({
         type="button"
         className={`sel-btn ${open ? 'open' : ''}`}
         disabled={disabled}
-        onClick={() => setOpen((v) => !v)}
+        onClick={toggle}
       >
         <span className="sel-val">{cur ? cur.label : (placeholder || '请选择')}</span>
         <svg className="sel-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
@@ -163,7 +198,11 @@ function Selector({
         </svg>
       </button>
       {open && (
-        <div className="sel-menu" role="listbox">
+        <div
+          className={`sel-menu ${dropUp ? 'up' : ''} ${alignRight ? 'right' : ''}`}
+          role="listbox"
+          style={maxHeight ? { maxHeight } : undefined}
+        >
           {options.map((o) => (
             <div
               key={o.value}
