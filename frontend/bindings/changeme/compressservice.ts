@@ -22,6 +22,13 @@ export function CancelCompress(taskID: string): $CancellablePromise<void> {
 }
 
 /**
+ * CheckEncoders 返回本机 ffmpeg 可用的视频编码器，供前端决定哪些档位可点。
+ */
+export function CheckEncoders(): $CancellablePromise<string[] | null> {
+    return $Call.ByID(2695064154);
+}
+
+/**
  * CheckTools 检查 ffmpeg / ffprobe 是否可用。
  */
 export function CheckTools(): $CancellablePromise<string> {
@@ -33,6 +40,13 @@ export function CheckTools(): $CancellablePromise<string> {
  */
 export function PickInputFile(): $CancellablePromise<string> {
     return $Call.ByID(380105994);
+}
+
+/**
+ * PickInputFiles 打开原生文件选择框，支持多选，返回选中的视频路径列表。
+ */
+export function PickInputFiles(): $CancellablePromise<string[] | null> {
+    return $Call.ByID(593980795);
 }
 
 /**

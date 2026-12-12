@@ -76,6 +76,42 @@ func TestBuildArgsTwoPass(t *testing.T) {
 	}
 }
 
+func TestBuildArgsAV1(t *testing.T) {
+	opts := CompressOptions{
+		InputPath:  sampleVideo,
+		OutputPath: "/tmp/out.mp4",
+		Codec:      "av1",
+		CRF:        34,
+		Preset:     "6",
+		AudioMode:  "copy",
+		Hardware:   true,
+	}
+	args := buildFFmpegArgs(opts, MediaInfo{}, 0, 1, 1, "")
+	joined := strings.Join(args, " ")
+	for _, want := range []string{"libsvtav1", "-preset", "6", "-crf", "34"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("AV1 CRF args 缺少 %q: %s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "hevc_videotoolbox") || strings.Contains(joined, "hvc1") {
+		t.Errorf("AV1 不应带 hevc 参数: %s", joined)
+	}
+
+	a2 := buildFFmpegArgs(opts, MediaInfo{}, 800, 2, 2, "/tmp/passlog")
+	j2 := strings.Join(a2, " ")
+	if !strings.Contains(j2, "-pass 2") || strings.Contains(j2, "-crf") {
+		t.Errorf("AV1 两遍编码参数错误: %s", j2)
+	}
+}
+
+func TestAutoOutputPathCodec(t *testing.T) {
+	h := autoOutputPath("/tmp/movie.mkv", "h265")
+	a := autoOutputPath("/tmp/movie.mkv", "av1")
+	if !strings.HasSuffix(h, "_h265.mp4") || !strings.HasSuffix(a, "_av1.mp4") {
+		t.Errorf("输出后缀错误: h=%s a=%s", h, a)
+	}
+}
+
 func TestReadProgress(t *testing.T) {
 	// 用管道模拟 ffmpeg -progress 输出
 	r, w, _ := os.Pipe()

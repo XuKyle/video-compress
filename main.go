@@ -13,7 +13,7 @@ var assets embed.FS
 
 // FilesDroppedEvent 是 OS 原生拖放文件的事件载荷（路径由 Go 侧提供，规避 DataTransfer.path 非标准属性）。
 type FilesDroppedEvent struct {
-	Path string `json:"path"`
+	Paths []string `json:"paths"`
 }
 
 func init() {
@@ -63,7 +63,7 @@ func main() {
 		if len(files) == 0 {
 			return
 		}
-		application.Get().Event.Emit("app:files-dropped", FilesDroppedEvent{Path: files[0]})
+		application.Get().Event.Emit("app:files-dropped", FilesDroppedEvent{Paths: files})
 	})
 
 	if err := app.Run(); err != nil {

@@ -17,13 +17,14 @@ import (
 
 // CompressOptions 是前端提交的压缩参数。
 type CompressOptions struct {
-	InputPath      string  `json:"inputPath"`
-	OutputPath     string  `json:"outputPath"`     // 留空则自动生成
-	CRF            int     `json:"crf"`            // x265: 18-30，越小越清晰越大
-	Preset         string  `json:"preset"`         // ultrafast..veryslow
-	AudioMode      string  `json:"audioMode"`      // copy | aac | none
-	Hardware       bool    `json:"hardware"`       // 用 hevc_videotoolbox（macOS）
-	TargetSizeMB   float64 `json:"targetSizeMB"`   // >0 时启用两遍编码锁定体积
+	InputPath    string  `json:"inputPath"`
+	OutputPath   string  `json:"outputPath"`   // 留空则自动生成
+	Codec        string  `json:"codec"`        // h265 | av1
+	CRF          int     `json:"crf"`          // h265: 18-30；av1: 28-40（不同刻度，前端负责映射）
+	Preset       string  `json:"preset"`       // h265: ultrafast..veryslow；av1: 0-13（数字越大越快）
+	AudioMode    string  `json:"audioMode"`    // copy | aac | none
+	Hardware     bool    `json:"hardware"`     // 仅 h265 有效：hevc_videotoolbox（macOS）
+	TargetSizeMB float64 `json:"targetSizeMB"` // >0 时启用两遍编码锁定体积
 }
 
 // CompressProgress 通过 "compress:progress" 事件推送。
@@ -93,6 +94,20 @@ func (s *CompressService) PickInputFile() (string, error) {
 	return path, nil
 }
 
+// PickInputFiles 打开原生文件选择框，支持多选，返回选中的视频路径列表。
+func (s *CompressService) PickInputFiles() ([]string, error) {
+	app := application.Get()
+	paths, err := app.Dialog.OpenFile().
+		SetTitle("选择要压缩的视频（可多选）").
+		AddFilter("视频文件", "*.mp4;*.mov;*.mkv;*.avi;*.m4v;*.ts;*.flv;*.webm").
+		AddFilter("所有文件", "*.*").
+		PromptForMultipleSelection()
+	if err != nil {
+		return nil, err
+	}
+	return paths, nil
+}
+
 // PickOutputFile 打开原生保存框，让用户指定输出路径。
 func (s *CompressService) PickOutputFile(defaultName string) (string, error) {
 	app := application.Get()
@@ -131,6 +146,23 @@ func (s *CompressService) CheckTools() (string, error) {
 	return ver, nil
 }
 
+// CheckEncoders 返回本机 ffmpeg 可用的视频编码器，供前端决定哪些档位可点。
+func (s *CompressService) CheckEncoders() ([]string, error) {
+	out, err := exec.Command("ffmpeg", "-hide_banner", "-encoders").Output()
+	if err != nil {
+		return nil, fmt.Errorf("读取 ffmpeg 编码器失败: %w", err)
+	}
+	text := string(out)
+	available := []string{}
+	if strings.Contains(text, "libx265") || strings.Contains(text, "hevc_videotoolbox") {
+		available = append(available, "h265")
+	}
+	if strings.Contains(text, "libsvtav1") || strings.Contains(text, "libaom-av1") {
+		available = append(available, "av1")
+	}
+	return available, nil
+}
+
 // StartCompress 启动压缩任务，立即返回 taskId；进度/完成/失败通过事件推送。
 func (s *CompressService) StartCompress(opts CompressOptions) (string, error) {
 	if opts.InputPath == "" {
@@ -139,14 +171,25 @@ func (s *CompressService) StartCompress(opts CompressOptions) (string, error) {
 	if _, err := os.Stat(opts.InputPath); err != nil {
 		return "", fmt.Errorf("输入文件不存在: %w", err)
 	}
-	if opts.CRF < 0 || opts.CRF > 51 {
+	if opts.Codec != "av1" {
+		opts.Codec = "h265"
+	}
+	if opts.CRF < 0 || opts.CRF > 63 {
 		opts.CRF = 24
 	}
 	if opts.Preset == "" {
-		opts.Preset = "medium"
+		if opts.Codec == "av1" {
+			opts.Preset = "6" // SVT-AV1 默认档：速度与体积均衡
+		} else {
+			opts.Preset = "medium"
+		}
 	}
 	if opts.AudioMode == "" {
 		opts.AudioMode = "copy"
+	}
+	// VideoToolbox 没有 AV1 编码器，AV1 下忽略硬件开关避免命令报错。
+	if opts.Codec == "av1" {
+		opts.Hardware = false
 	}
 
 	info, err := Probe(opts.InputPath)
@@ -154,7 +197,7 @@ func (s *CompressService) StartCompress(opts CompressOptions) (string, error) {
 		return "", err
 	}
 	if opts.OutputPath == "" {
-		opts.OutputPath = autoOutputPath(opts.InputPath)
+		opts.OutputPath = autoOutputPath(opts.InputPath, opts.Codec)
 	} else if filepath.Ext(opts.OutputPath) == "" {
 		opts.OutputPath += ".mp4"
 	}
@@ -376,7 +419,17 @@ func (s *CompressService) emitError(taskID string, err error) {
 func buildFFmpegArgs(opts CompressOptions, info MediaInfo, targetKbps float64, pass, passes int, passLog string) []string {
 	args := []string{"-y", "-hide_banner", "-loglevel", "error", "-nostdin", "-i", opts.InputPath}
 
-	if opts.Hardware {
+	if opts.Codec == "av1" {
+		// SVT-AV1：preset 是 0-13 的数字（越大越快），CRF 刻度与 x265 不同，由前端映射后传入。
+		args = append(args, "-c:v", "libsvtav1", "-preset", opts.Preset)
+		if targetKbps > 0 {
+			// 两遍编码：用 -b:v 锁定码率，不能再带 -crf，否则冲突。
+			args = append(args, "-b:v", fmt.Sprintf("%.0fk", targetKbps))
+			args = append(args, "-pass", fmt.Sprintf("%d", pass), "-passlogfile", passLog)
+		} else {
+			args = append(args, "-crf", fmt.Sprintf("%d", opts.CRF))
+		}
+	} else if opts.Hardware {
 		// VideoToolbox 用 -q:v 控制质量，范围 1-100，越大越好
 		q := 100 - opts.CRF
 		if q < 1 {
@@ -426,21 +479,25 @@ func parseDuration(s string) float64 {
 	return h*3600 + m*60 + sec
 }
 
-func autoOutputPath(input string) string {
+func autoOutputPath(input, codec string) string {
 	dir := filepath.Dir(input)
 	ext := filepath.Ext(input)
 	base := strings.TrimSuffix(filepath.Base(input), ext)
-	out := filepath.Join(dir, base+"_h265.mp4")
+	tag := "_h265"
+	if codec == "av1" {
+		tag = "_av1"
+	}
+	out := filepath.Join(dir, base+tag+".mp4")
 	if _, err := os.Stat(out); os.IsNotExist(err) {
 		return out
 	}
 	for i := 1; i < 100; i++ {
-		out = filepath.Join(dir, fmt.Sprintf("%s_h265_%d.mp4", base, i))
+		out = filepath.Join(dir, fmt.Sprintf("%s%s_%d.mp4", base, tag, i))
 		if _, err := os.Stat(out); os.IsNotExist(err) {
 			return out
 		}
 	}
-	return filepath.Join(dir, fmt.Sprintf("%s_h265_%d.mp4", base, time.Now().Unix()))
+	return filepath.Join(dir, fmt.Sprintf("%s%s_%d.mp4", base, tag, time.Now().Unix()))
 }
 
 func samePath(a, b string) bool {

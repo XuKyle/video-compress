@@ -22,14 +22,16 @@ go test ./...     # 后端测试（部分测试依赖 /tmp/vc-test-media/sample.
 
 ## 功能
 
-- 选择/拖拽视频（拖到窗口任意位置），`ffprobe` 探测分辨率、码率、时长、编码等信息
+- 多选/拖拽多个视频（拖到窗口任意位置），`ffprobe` 探测每个文件的分辨率、码率、时长、编码等信息
+- **双编码格式**：H.265/HEVC（兼容性最佳，默认）与 AV1（同画质约省 15–20%，较慢）；启动时检测本机 ffmpeg 实际支持的编码器，不支持的档位置灰
 - **按质量（CRF）**：恒定质量因子，编码器自动分配码率，推荐
-  - 高质量 CRF 20 / 均衡 CRF 24 / 高压缩 CRF 28
-- **按目标体积**：两遍编码（2-pass）锁定输出大小，会弹窗选择保存位置
-- 编码速度（preset）、音轨策略（保留/转 AAC/移除）
-- 硬件加速开关（VideoToolbox，仅软件编码模式可用）
-- 实时进度（百分比、速度、已用时、预计剩余）、取消任务
-- 结果对比（前后体积、节省比例、耗时）
+  - H.265：高质量 20 / 均衡 24 / 高压缩 28
+  - AV1：高质量 30 / 均衡 34 / 高压缩 38（CRF 刻度与 x265 不同，按实测 PSNR 对齐）
+- **按目标体积**：两遍编码（2-pass）按每个文件时长单独换算码率
+- 编码速度（H.265 用 ultrafast..slower，AV1 用 SVT-AV1 的 0–13 数字档）、音轨策略（保留/转 AAC/移除）
+- 硬件加速开关（VideoToolbox，仅 H.265 软件模式可用；VideoToolbox 无 AV1 编码器）
+- **批量并发**：可调同时压缩 1/2/4 个（默认 2），每个文件独立进度条、状态、结果与取消
+- 输出文件自动生成在同目录，按编码格式加 `_h265` / `_av1` 后缀，不覆盖已有文件
 
 ## 结构
 
@@ -47,5 +49,6 @@ go test ./...     # 后端测试（部分测试依赖 /tmp/vc-test-media/sample.
 - 进度：ffmpeg `-progress pipe:1` 输出 `out_time` / `speed` / `bitrate` / `progress`，后端解析后通过 `compress:progress` 事件推给前端，200ms 节流。
 - 取消：`context.WithCancel` 配合 `exec.CommandContext`，取消时杀掉 ffmpeg 进程。
 - 目标体积：按 `目标大小 × 8192 × 0.98 ÷ 时长 − 音频码率` 算视频码率，2-pass 编码。
-- H.265 in MP4 加 `-tag:v hvc1`，保证 Apple 设备兼容。
+- H.265 in MP4 加 `-tag:v hvc1`，保证 Apple 设备兼容。AV1 走 `libsvtav1`，preset 是 0–13 数字档，CRF 用 30/34/38 对齐 x265 的 20/24/28。
+- 批量调度在前端：后端任务本身就是 taskId 粒度，前端维护队列 + 并发槽位，完成/失败/取消事件都按 taskId 路由到对应文件，`eventBufferRef` 处理"任务已启动但 taskId 尚未回填"时的事件竞态。
 - 拖放：启用 `EnableFileDrop`，根节点带 `data-file-drop-target`；Go 侧经 `WindowFilesDropped` 事件拿到真实路径，再用 `app:files-dropped` 推给前端，规避 `DataTransfer.path` 非标准属性。DOM 拖拽保留作浏览器开发模式兜底。

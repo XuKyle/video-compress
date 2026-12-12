@@ -28,12 +28,17 @@ export interface CompressOptions {
     "outputPath": string;
 
     /**
-     * x265: 18-30，越小越清晰越大
+     * h265 | av1
+     */
+    "codec": string;
+
+    /**
+     * h265: 18-30；av1: 28-40（不同刻度，前端负责映射）
      */
     "crf": number;
 
     /**
-     * ultrafast..veryslow
+     * h265: ultrafast..veryslow；av1: 0-13（数字越大越快）
      */
     "preset": string;
 
@@ -43,7 +48,7 @@ export interface CompressOptions {
     "audioMode": string;
 
     /**
-     * 用 hevc_videotoolbox（macOS）
+     * 仅 h265 有效：hevc_videotoolbox（macOS）
      */
     "hardware": boolean;
 
@@ -89,7 +94,7 @@ export interface CompressResult {
  * FilesDroppedEvent 是 OS 原生拖放文件的事件载荷（路径由 Go 侧提供，规避 DataTransfer.path 非标准属性）。
  */
 export interface FilesDroppedEvent {
-    "path": string;
+    "paths": string[] | null;
 }
 
 /**
