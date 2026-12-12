@@ -172,9 +172,12 @@ function Selector({
       const gap = 8
       // 预估菜单高度：每项约 36px
       const want = Math.min(260, options.length * 36 + 10)
+      // 方向统一按行判断：用固定的参考高度而不是各自菜单高度，
+      // 这样同一行里的几个下拉（如编码速度/音轨/同时压缩）会朝同一方向展开，不会一上一下。
+      const ROW_REF = 220
       const spaceBelow = bottom - r.bottom - gap
       const spaceAbove = r.top - top - gap
-      const up = spaceBelow < want && spaceAbove > spaceBelow
+      const up = spaceBelow < ROW_REF && spaceAbove > spaceBelow
       setDropUp(up)
       setMaxHeight(Math.min(want, Math.max(88, up ? spaceAbove : spaceBelow)))
       setAlignRight(r.left + Math.max(r.width, 216) > right - 10)
