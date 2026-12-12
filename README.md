@@ -22,7 +22,7 @@ go test ./...     # 后端测试（部分测试依赖 /tmp/vc-test-media/sample.
 
 ## 功能
 
-- 选择/拖拽视频，`ffprobe` 探测分辨率、码率、时长、编码等信息
+- 选择/拖拽视频（拖到窗口任意位置），`ffprobe` 探测分辨率、码率、时长、编码等信息
 - **按质量（CRF）**：恒定质量因子，编码器自动分配码率，推荐
   - 高质量 CRF 20 / 均衡 CRF 24 / 高压缩 CRF 28
 - **按目标体积**：两遍编码（2-pass）锁定输出大小，会弹窗选择保存位置
@@ -48,3 +48,4 @@ go test ./...     # 后端测试（部分测试依赖 /tmp/vc-test-media/sample.
 - 取消：`context.WithCancel` 配合 `exec.CommandContext`，取消时杀掉 ffmpeg 进程。
 - 目标体积：按 `目标大小 × 8192 × 0.98 ÷ 时长 − 音频码率` 算视频码率，2-pass 编码。
 - H.265 in MP4 加 `-tag:v hvc1`，保证 Apple 设备兼容。
+- 拖放：启用 `EnableFileDrop`，根节点带 `data-file-drop-target`；Go 侧经 `WindowFilesDropped` 事件拿到真实路径，再用 `app:files-dropped` 推给前端，规避 `DataTransfer.path` 非标准属性。DOM 拖拽保留作浏览器开发模式兜底。
