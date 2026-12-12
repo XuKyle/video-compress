@@ -8,8 +8,8 @@
 
 | 平台 | 文件 | 说明 |
 |---|---|---|
-| macOS（Apple Silicon / Intel） | `VideoCompress-0.1.0.dmg` | 通用二进制，拖到「应用程序」即可 |
-| Windows 10/11（x64） | `VideoCompress-0.1.0-setup.exe` | NSIS 安装包，含卸载程序 |
+| macOS（Apple Silicon / Intel） | `VideoCompress-0.1.1.dmg` | 通用二进制，拖到「应用程序」即可 |
+| Windows 10/11（x64） | `VideoCompress-0.1.1-x64-setup.exe` | NSIS 安装包，含卸载程序 |
 
 **当前版本未做代码签名**，首次打开会被系统拦一下，属正常现象：
 

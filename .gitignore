@@ -13,3 +13,5 @@ build/android/gen/
 .workbuddy/
 # 发布产物（上传到 GitHub Release，不入库）
 release/
+# 本地 `go build .` 直接落在根目录的二进制（模块名还是模板默认值）
+/changeme
