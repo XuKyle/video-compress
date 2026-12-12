@@ -17,6 +17,7 @@ declare module "@wailsio/runtime" {
             "compress:done": main$0.CompressResult;
             "compress:error": main$0.CompressError;
             "compress:progress": main$0.CompressProgress;
+            "ffmpeg:progress": main$0.FFmpegProgress;
         }
     }
 }

@@ -35,7 +35,7 @@ func (s *CompressService) CheckPlatform() PlatformInfo {
 // CheckHWEncoders 探测本机 ffmpeg 实际编译进去的硬件 H.265 编码器。
 // 不按操作系统猜测——用户可能装了带 NVENC 的自定义 ffmpeg。
 func (s *CompressService) CheckHWEncoders() ([]HWEncoder, error) {
-	out, err := exec.Command("ffmpeg", "-hide_banner", "-encoders").Output()
+	out, err := exec.Command(ffmpegPath(), "-hide_banner", "-encoders").Output()
 	if err != nil {
 		return nil, fmt.Errorf("读取 ffmpeg 编码器失败: %w", err)
 	}

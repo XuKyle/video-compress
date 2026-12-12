@@ -37,7 +37,7 @@ func measureQuality(input, output string, inSeek, outSeek, sampleSec float64) Qu
 			"-ss", fmt.Sprintf("%.3f", outSeek), "-t", fmt.Sprintf("%.3f", sampleSec), "-i", output,
 			"-lavfi", filter, "-an", "-f", "null", "-",
 		}
-		cmd := exec.Command("ffmpeg", args...)
+		cmd := exec.Command(ffmpegPath(), args...)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			return 0

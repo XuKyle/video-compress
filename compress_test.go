@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -105,8 +106,8 @@ func TestBuildArgsAV1(t *testing.T) {
 }
 
 func TestAutoOutputPathCodec(t *testing.T) {
-	h := autoOutputPath("/tmp/movie.mkv", "h265")
-	a := autoOutputPath("/tmp/movie.mkv", "av1")
+	h := autoOutputPath("/tmp/movie.mkv", "h265", nil)
+	a := autoOutputPath("/tmp/movie.mkv", "av1", nil)
 	if !strings.HasSuffix(h, "_h265.mp4") || !strings.HasSuffix(a, "_av1.mp4") {
 		t.Errorf("输出后缀错误: h=%s a=%s", h, a)
 	}
@@ -125,7 +126,7 @@ func TestReadProgress(t *testing.T) {
 	// 无 app 时 Emit 会 panic，这里只验证解析不崩溃——用 recover 兜底
 	func() {
 		defer func() { _ = recover() }()
-		_ = svc.readProgress(context.Background(), r, "test", 1, "压缩中", 8, time.Now())
+		_ = svc.readProgress(context.Background(), r, "test", 1, 1, "压缩中", 8, time.Now())
 	}()
 }
 
@@ -139,6 +140,44 @@ func TestParseDuration(t *testing.T) {
 	for in, want := range cases {
 		if got := parseDuration(in); got != want {
 			t.Errorf("parseDuration(%q) = %v, want %v", in, got, want)
+		}
+	}
+}
+
+func TestAutoOutputPathAvoidsOverwrite(t *testing.T) {
+	dir := t.TempDir()
+	in := filepath.Join(dir, "movie.mp4")
+	if err := os.WriteFile(filepath.Join(dir, "movie_h265.mp4"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := filepath.Base(autoOutputPath(in, "h265", nil)); got != "movie_h265_2.mp4" {
+		t.Errorf("重名时应生成 _2，实际 %s", got)
+	}
+	// 已被并发任务占用的路径也要跳过
+	got := autoOutputPath(in, "h265", func(p string) bool {
+		return strings.HasSuffix(p, "_h265_2.mp4")
+	})
+	if filepath.Base(got) != "movie_h265_3.mp4" {
+		t.Errorf("应跳过已占用路径，实际 %s", got)
+	}
+}
+
+func TestProgressPercent(t *testing.T) {
+	cases := []struct {
+		out, total   float64
+		pass, passes int
+		want         float64
+	}{
+		{4, 8, 1, 1, 50},
+		{8, 8, 1, 1, 100},
+		{8, 8, 1, 2, 50}, // 两遍编码：第一遍只占 0-50%
+		{4, 8, 2, 2, 75}, // 第二遍接续，不再回跳到 0
+		{8, 8, 2, 2, 100},
+		{0, 0, 1, 1, 0},
+	}
+	for _, c := range cases {
+		if got := progressPercent(c.out, c.total, c.pass, c.passes); got != c.want {
+			t.Errorf("progressPercent(%v,%v,%d,%d) = %v, want %v", c.out, c.total, c.pass, c.passes, got, c.want)
 		}
 	}
 }

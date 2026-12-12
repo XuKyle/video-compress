@@ -91,12 +91,18 @@ type CompressService struct {
 	app   *application.App
 	mu    sync.Mutex
 	tasks map[string]*compressTask
-	seq   int
+	// reserved 记录已被任务占用的输出路径，防止并发任务生成同名文件互相覆盖
+	reserved map[string]bool
+	// histMu 保护 history.json 的读写，与任务调度锁分开避免相互等待
+	histMu sync.Mutex
+	seq    int
 }
 
 // ServiceStartup 由 Wails 在应用就绪后调用，拿到 app 实例用于推送事件。
 func (s *CompressService) ServiceStartup(ctx context.Context, options application.ServiceOptions) error {
 	s.app = application.Get()
+	// 启动即定位 ffmpeg：内置目录 → 用户指定 → 用户目录 → 常见安装位置 → PATH
+	resolveFFmpeg()
 	return nil
 }
 
@@ -168,26 +174,19 @@ func (s *CompressService) Probe(path string) (MediaInfo, error) {
 
 // CheckTools 检查 ffmpeg / ffprobe 是否可用。
 func (s *CompressService) CheckTools() (string, error) {
-	for _, tool := range []string{"ffmpeg", "ffprobe"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			return "", fmt.Errorf("找不到 %s，请先安装 FFmpeg 并加入 PATH", tool)
+	st := resolveFFmpeg()
+	if !st.OK {
+		if st.Hint != "" {
+			return "", fmt.Errorf("%s", st.Hint)
 		}
+		return "", fmt.Errorf("找不到 ffmpeg / ffprobe，请先安装 FFmpeg")
 	}
-	out, err := exec.Command("ffmpeg", "-version").Output()
-	if err != nil {
-		return "", fmt.Errorf("执行 ffmpeg 失败: %w", err)
-	}
-	lines := strings.Split(string(out), "\n")
-	ver := "unknown"
-	if len(lines) > 0 {
-		ver = strings.Fields(lines[0])[2]
-	}
-	return ver, nil
+	return st.Version, nil
 }
 
 // CheckEncoders 返回本机 ffmpeg 可用的视频编码器，供前端决定哪些档位可点。
 func (s *CompressService) CheckEncoders() ([]string, error) {
-	out, err := exec.Command("ffmpeg", "-hide_banner", "-encoders").Output()
+	out, err := exec.Command(ffmpegPath(), "-hide_banner", "-encoders").Output()
 	if err != nil {
 		return nil, fmt.Errorf("读取 ffmpeg 编码器失败: %w", err)
 	}
@@ -235,22 +234,36 @@ func (s *CompressService) StartCompress(opts CompressOptions) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if opts.OutputPath == "" {
-		opts.OutputPath = autoOutputPath(opts.InputPath, opts.Codec)
-	} else if filepath.Ext(opts.OutputPath) == "" {
-		opts.OutputPath += ".mp4"
+	// 统一成绝对路径，autoOutputPath 生成的路径才是稳定、可比较的
+	if abs, absErr := filepath.Abs(opts.InputPath); absErr == nil {
+		opts.InputPath = abs
 	}
-	if abs, err := filepath.Abs(opts.OutputPath); err == nil {
-		opts.OutputPath = abs
-	}
-	if samePath(opts.InputPath, opts.OutputPath) {
-		return "", fmt.Errorf("输出路径不能与输入文件相同")
-	}
-	if err := os.MkdirAll(filepath.Dir(opts.OutputPath), 0755); err != nil {
-		return "", fmt.Errorf("创建输出目录失败: %w", err)
+	if opts.OutputPath != "" {
+		if filepath.Ext(opts.OutputPath) == "" {
+			opts.OutputPath += ".mp4"
+		}
+		if abs, absErr := filepath.Abs(opts.OutputPath); absErr == nil {
+			opts.OutputPath = abs
+		}
+		if samePath(opts.InputPath, opts.OutputPath) {
+			return "", fmt.Errorf("输出路径不能与输入文件相同")
+		}
+		if err := os.MkdirAll(filepath.Dir(opts.OutputPath), 0755); err != nil {
+			return "", fmt.Errorf("创建输出目录失败: %w", err)
+		}
 	}
 
 	s.mu.Lock()
+	if s.reserved == nil {
+		s.reserved = map[string]bool{}
+	}
+	// 没指定输出时在锁内取名并登记，避免并发任务抢到同一个文件名
+	if opts.OutputPath == "" {
+		opts.OutputPath = autoOutputPath(opts.InputPath, opts.Codec, func(p string) bool {
+			return s.reserved[p]
+		})
+		s.reserved[opts.OutputPath] = true
+	}
 	s.seq++
 	taskID := fmt.Sprintf("task-%d", s.seq)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -334,7 +347,7 @@ func (s *CompressService) TrialCompress(req TrialRequest) (TrialResult, error) {
 	opts.OutputPath = tmpPath
 	args := buildTrialArgs(opts, start, dur)
 	started := time.Now()
-	cmd := exec.Command("ffmpeg", args...)
+	cmd := exec.Command(ffmpegPath(), args...)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -380,6 +393,7 @@ func (s *CompressService) runTask(ctx context.Context, taskID string, opts Compr
 	defer func() {
 		s.mu.Lock()
 		delete(s.tasks, taskID)
+		delete(s.reserved, opts.OutputPath)
 		s.mu.Unlock()
 	}()
 
@@ -419,13 +433,15 @@ func (s *CompressService) runTask(ctx context.Context, taskID string, opts Compr
 	for pass := 1; pass <= passes; pass++ {
 		select {
 		case <-ctx.Done():
+			// 取消时删掉写了一半的输出，别在用户磁盘上留残骸
+			removeQuiet(opts.OutputPath)
 			s.app.Event.Emit("compress:cancelled", CompressCancelled{TaskID: taskID})
 			return
 		default:
 		}
 
 		args := buildFFmpegArgs(opts, info, targetBitrate, pass, passes, passLog)
-		cmd := exec.CommandContext(ctx, "ffmpeg", args...)
+		cmd := exec.CommandContext(ctx, ffmpegPath(), args...)
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {
 			s.emitError(taskID, fmt.Errorf("创建 ffmpeg 管道失败: %w", err))
@@ -448,14 +464,16 @@ func (s *CompressService) runTask(ctx context.Context, taskID string, opts Compr
 			}
 		}
 
-		scanErr := s.readProgress(ctx, stdout, taskID, pass, stage, info.DurationSec, started)
+		scanErr := s.readProgress(ctx, stdout, taskID, pass, passes, stage, info.DurationSec, started)
 		waitErr := cmd.Wait()
 
 		if ctx.Err() != nil {
+			removeQuiet(opts.OutputPath)
 			s.app.Event.Emit("compress:cancelled", CompressCancelled{TaskID: taskID})
 			return
 		}
 		if waitErr != nil {
+			removeQuiet(opts.OutputPath)
 			msg := strings.TrimSpace(stderr.String())
 			if len(msg) > 600 {
 				msg = msg[len(msg)-600:]
@@ -464,6 +482,7 @@ func (s *CompressService) runTask(ctx context.Context, taskID string, opts Compr
 			return
 		}
 		if scanErr != nil {
+			// 进度管道断了不代表输出坏了，保留文件只报错
 			s.emitError(taskID, scanErr)
 			return
 		}
@@ -488,18 +507,40 @@ func (s *CompressService) runTask(ctx context.Context, taskID string, opts Compr
 		sampleStart = 0
 	}
 	quality := measureQuality(opts.InputPath, opts.OutputPath, sampleStart, sampleStart, sample)
+	elapsed := time.Since(started).Seconds()
+	// 留一条历史：体积、画质、参数，方便回看与“按上次参数再压一次”
+	_ = s.appendHistory(HistoryEntry{
+		Name:         baseName(opts.InputPath),
+		InputPath:    opts.InputPath,
+		OutputPath:   opts.OutputPath,
+		Codec:        opts.Codec,
+		CRF:          opts.CRF,
+		Preset:       opts.Preset,
+		AudioMode:    opts.AudioMode,
+		Hardware:     opts.Hardware,
+		HWEncoder:    opts.HWEncoder,
+		TargetSizeMB: opts.TargetSizeMB,
+		InputBytes:   info.SizeBytes,
+		OutputBytes:  outInfo.Size(),
+		Ratio:        ratio,
+		ElapsedSec:   elapsed,
+		PSNR:         quality.PSNR,
+		SSIM:         quality.SSIM,
+		QualityLabel: quality.Label,
+		FinishedAt:   time.Now(),
+	})
 	s.app.Event.Emit("compress:done", CompressResult{
 		TaskID:      taskID,
 		OutputPath:  opts.OutputPath,
 		InputBytes:  info.SizeBytes,
 		OutputBytes: outInfo.Size(),
 		Ratio:       ratio,
-		DurationSec: time.Since(started).Seconds(),
+		DurationSec: elapsed,
 		Quality:     quality,
 	})
 }
 
-func (s *CompressService) readProgress(ctx context.Context, r interface{ Read([]byte) (int, error) }, taskID string, pass int, stage string, total float64, started time.Time) error {
+func (s *CompressService) readProgress(ctx context.Context, r interface{ Read([]byte) (int, error) }, taskID string, pass, passes int, stage string, total float64, started time.Time) error {
 	scanner := bufio.NewScanner(r)
 	var outSec float64
 	var speed, bitrate string
@@ -533,13 +574,7 @@ func (s *CompressService) readProgress(ctx context.Context, r interface{ Read([]
 			continue
 		}
 		// ffmpeg 每个周期以 progress=continue / end 收尾
-		pct := 0.0
-		if total > 0 {
-			pct = outSec / total * 100
-			if pct > 100 {
-				pct = 100
-			}
-		}
+		pct := progressPercent(outSec, total, pass, passes)
 		elapsed := time.Since(started).Seconds()
 		remaining := 0.0
 		if pct > 0.5 && pct < 100 {
@@ -567,6 +602,37 @@ func (s *CompressService) readProgress(ctx context.Context, r interface{ Read([]
 
 func (s *CompressService) emitError(taskID string, err error) {
 	s.app.Event.Emit("compress:error", CompressError{TaskID: taskID, Message: err.Error()})
+}
+
+// progressPercent 把单遍进度折算成整体进度：
+// 两遍编码时第一遍代表 0-50%，第二遍接续到 100%，否则进度条会跑满再跳回 0。
+func progressPercent(outSec, total float64, pass, passes int) float64 {
+	if total <= 0 {
+		return 0
+	}
+	one := outSec / total * 100
+	if one > 100 {
+		one = 100
+	}
+	if one < 0 {
+		one = 0
+	}
+	if passes > 1 && pass > 0 {
+		done := float64(pass-1) + one/100
+		one = done / float64(passes) * 100
+	}
+	if one > 100 {
+		one = 100
+	}
+	return one
+}
+
+// removeQuiet 删除文件，不存在或失败都不报错（用于清理半成品）。
+func removeQuiet(path string) {
+	if strings.TrimSpace(path) == "" {
+		return
+	}
+	_ = os.Remove(path)
 }
 
 // videoArgs 只构造视频编码相关参数，试压与正式压缩共用。
@@ -662,7 +728,9 @@ func parseDuration(s string) float64 {
 	return h*3600 + m*60 + sec
 }
 
-func autoOutputPath(input, codec string) string {
+// autoOutputPath 生成输出路径：_h265 / _av1 后缀，重名时加 _2、_3…
+// taken 用于排除“已生成但还没落盘”的路径（并发任务），可为 nil。
+func autoOutputPath(input, codec string, taken func(string) bool) string {
 	dir := filepath.Dir(input)
 	ext := filepath.Ext(input)
 	base := strings.TrimSuffix(filepath.Base(input), ext)
@@ -670,13 +738,22 @@ func autoOutputPath(input, codec string) string {
 	if codec == "av1" {
 		tag = "_av1"
 	}
+	usable := func(p string) bool {
+		if _, err := os.Stat(p); err == nil {
+			return false
+		}
+		if taken != nil && taken(p) {
+			return false
+		}
+		return true
+	}
 	out := filepath.Join(dir, base+tag+".mp4")
-	if _, err := os.Stat(out); os.IsNotExist(err) {
+	if usable(out) {
 		return out
 	}
-	for i := 1; i < 100; i++ {
+	for i := 2; i < 100; i++ {
 		out = filepath.Join(dir, fmt.Sprintf("%s%s_%d.mp4", base, tag, i))
-		if _, err := os.Stat(out); os.IsNotExist(err) {
+		if usable(out) {
 			return out
 		}
 	}

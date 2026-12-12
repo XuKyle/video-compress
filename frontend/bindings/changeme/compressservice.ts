@@ -51,6 +51,20 @@ export function CheckTools(): $CancellablePromise<string> {
 }
 
 /**
+ * ClearHistory 清空历史。
+ */
+export function ClearHistory(): $CancellablePromise<void> {
+    return $Call.ByID(1631065586);
+}
+
+/**
+ * DeleteHistory 删除单条历史记录。
+ */
+export function DeleteHistory(id: string): $CancellablePromise<void> {
+    return $Call.ByID(1024131850, id);
+}
+
+/**
  * DeleteOutput 删除本次压缩产出的文件（压缩后反而变大时，用它回收空间）。
  * 只删单个文件，拒绝删除目录，避免误传路径时把文件夹清空。
  */
@@ -59,10 +73,45 @@ export function DeleteOutput(path: string): $CancellablePromise<void> {
 }
 
 /**
+ * FFmpegStatus 返回当前状态，供界面展示与引导安装。
+ */
+export function FFmpegStatus(): $CancellablePromise<$models.FFmpegStatus> {
+    return $Call.ByID(2329304138);
+}
+
+/**
+ * InstallFFmpeg 下载并安装 ffmpeg / ffprobe 到用户目录，装完立即生效。
+ */
+export function InstallFFmpeg(): $CancellablePromise<$models.FFmpegStatus> {
+    return $Call.ByID(660745);
+}
+
+/**
+ * LoadHistory 读取全部历史（新的在前）。
+ */
+export function LoadHistory(): $CancellablePromise<$models.HistoryEntry[] | null> {
+    return $Call.ByID(3842482891);
+}
+
+/**
  * LoadSettings 读取设置，首次运行或文件损坏时返回默认值。
  */
 export function LoadSettings(): $CancellablePromise<$models.AppSettings> {
     return $Call.ByID(1260492804);
+}
+
+/**
+ * OpenFFmpegPage 在系统浏览器打开 FFmpeg 下载页，作为自动下载失败时的兜底。
+ */
+export function OpenFFmpegPage(): $CancellablePromise<void> {
+    return $Call.ByID(898487103);
+}
+
+/**
+ * PickFFmpegDir 让用户手动指定 ffmpeg 所在目录（下载失败时的兜底）。
+ */
+export function PickFFmpegDir(): $CancellablePromise<$models.FFmpegStatus> {
+    return $Call.ByID(204871456);
 }
 
 /**
@@ -113,4 +162,11 @@ export function StartCompress(opts: $models.CompressOptions): $CancellablePromis
  */
 export function TrialCompress(req: $models.TrialRequest): $CancellablePromise<$models.TrialResult> {
     return $Call.ByID(2698314631, req);
+}
+
+/**
+ * UseFFmpegDir 校验并启用指定目录下的 ffmpeg/ffprobe。
+ */
+export function UseFFmpegDir(dir: string): $CancellablePromise<$models.FFmpegStatus> {
+    return $Call.ByID(2319427188, dir);
 }

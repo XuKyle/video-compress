@@ -33,3 +33,8 @@ export const CompressError = "compress:error";
  */
 export const CompressProgress = "compress:progress";
 
+/**
+ * Name of the custom event "ffmpeg:progress".
+ */
+export const FfmpegProgress = "ffmpeg:progress";
+

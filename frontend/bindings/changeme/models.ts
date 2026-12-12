@@ -126,6 +126,34 @@ export interface CompressResult {
 }
 
 /**
+ * FFmpegProgress 通过 "ffmpeg:progress" 推送下载与解压进度。
+ */
+export interface FFmpegProgress {
+    /**
+     * download | extract | verify
+     */
+    "stage": string;
+    "binary": string;
+    "percent": number;
+    "received": number;
+    "total": number;
+}
+
+/**
+ * FFmpegStatus 描述当前 FFmpeg 的可用状态，供前端展示与引导。
+ */
+export interface FFmpegStatus {
+    "ok": boolean;
+    "version": string;
+    "dir": string;
+    "source": string;
+    "platform": string;
+    "canDownload": boolean;
+    "tag": string;
+    "hint": string;
+}
+
+/**
  * FilesDroppedEvent 是 OS 原生拖放文件的事件载荷（路径由 Go 侧提供，规避 DataTransfer.path 非标准属性）。
  */
 export interface FilesDroppedEvent {
@@ -150,6 +178,55 @@ export interface HWEncoder {
      * ffmpeg 编码器名
      */
     "encoder": string;
+}
+
+/**
+ * HistoryEntry 是一条压缩记录，用于体积/画质/参数留档与“按上次参数再压一次”。
+ */
+export interface HistoryEntry {
+    "id": string;
+    "name": string;
+    "inputPath": string;
+    "outputPath": string;
+
+    /**
+     * h265 | av1
+     */
+    "codec": string;
+
+    /**
+     * 0 表示走了目标体积模式
+     */
+    "crf": number;
+
+    /**
+     * x265 档位名或 SVT-AV1 数字
+     */
+    "preset": string;
+
+    /**
+     * copy | aac | none
+     */
+    "audioMode": string;
+    "hardware": boolean;
+    "hwEncoder": string;
+
+    /**
+     * >0 表示按体积两遍编码
+     */
+    "targetSizeMB": number;
+    "inputBytes": number;
+    "outputBytes": number;
+
+    /**
+     * output/input
+     */
+    "ratio": number;
+    "elapsedSec": number;
+    "psnr": number;
+    "ssim": number;
+    "qualityLabel": string;
+    "finishedAt": string;
 }
 
 /**

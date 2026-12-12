@@ -77,7 +77,7 @@ var errNoVideo = fmt.Errorf("文件中没有视频流")
 // Probe 用 ffprobe 读取媒体信息。
 func Probe(path string) (MediaInfo, error) {
 	var info MediaInfo
-	cmd := exec.Command("ffprobe", "-v", "error", "-print_format", "json",
+	cmd := exec.Command(ffprobePath(), "-v", "error", "-print_format", "json",
 		"-show_format", "-show_streams", path)
 	out, err := cmd.Output()
 	if err != nil {

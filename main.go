@@ -22,6 +22,7 @@ func init() {
 	application.RegisterEvent[CompressResult]("compress:done")
 	application.RegisterEvent[CompressError]("compress:error")
 	application.RegisterEvent[CompressCancelled]("compress:cancelled")
+	application.RegisterEvent[FFmpegProgress]("ffmpeg:progress")
 	application.RegisterEvent[FilesDroppedEvent]("app:files-dropped")
 }
 

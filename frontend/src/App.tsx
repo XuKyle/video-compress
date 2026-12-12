@@ -6,8 +6,14 @@ import {
   CheckHWEncoders,
   CheckPlatform,
   CheckTools,
+  ClearHistory,
+  DeleteHistory,
   DeleteOutput,
+  InstallFFmpeg,
+  LoadHistory,
   LoadSettings,
+  OpenFFmpegPage,
+  PickFFmpegDir,
   PickInputFiles,
   Probe,
   SaveSettings,
@@ -19,8 +25,10 @@ import type {
   CompressOptions,
   CompressProgress,
   CompressResult,
+  HistoryEntry,
   CompressError,
   CompressCancelled,
+  FFmpegProgress,
   FilesDroppedEvent,
   HWEncoder,
   MediaInfo,
@@ -36,6 +44,7 @@ import {
   CompressDone,
   CompressError as ErrorEvent,
   CompressProgress as ProgressEvent,
+  FfmpegProgress,
 } from '../bindings/events'
 
 const QUALITY_TIERS = [
@@ -123,6 +132,13 @@ function formatBitrate(kbps: number): string {
 function bitsPerPixel(m: MediaInfo): number {
   if (!m.width || !m.height || !m.fps || !m.bitrateKbps) return 0
   return (m.bitrateKbps * 1000) / (m.width * m.height * m.fps)
+}
+
+function formatWhen(iso: string): string {
+  const d = new Date(iso)
+  if (!iso || isNaN(d.getTime())) return '—'
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
 function qualityText(q?: QualityScore | null): string {
@@ -248,6 +264,10 @@ function Selector({
 function App() {
   const [tools, setTools] = useState<string | null>(null)
   const [toolsErr, setToolsErr] = useState('')
+  const [showFFmpeg, setShowFFmpeg] = useState(false)
+  const [installing, setInstalling] = useState(false)
+  const [installPct, setInstallPct] = useState(0)
+  const [installErr, setInstallErr] = useState('')
   const [encoders, setEncoders] = useState<string[]>([])
   const [hwEncoders, setHWEncoders] = useState<HWEncoder[]>([])
   const [platform, setPlatform] = useState<PlatformInfo | null>(null)
@@ -270,6 +290,8 @@ function App() {
   const [settingsLoaded, setSettingsLoaded] = useState(false)
   // 删除输出需要二次确认：存 key 而不是布尔值，避免多个条目同时进入确认态
   const [confirmDel, setConfirmDel] = useState<string | null>(null)
+  const [history, setHistory] = useState<HistoryEntry[]>([])
+  const [showHistory, setShowHistory] = useState(false)
 
   const itemsRef = useRef<QueueItem[]>([])
   const seqRef = useRef(0)
@@ -361,14 +383,60 @@ function App() {
   const pumpRef = useRef(pump)
   pumpRef.current = pump
 
-  useEffect(() => {
-    CheckTools().then(setTools).catch((e) => setToolsErr(String(e?.message || e)))
+  // 工具链检测：FFmpeg / 编码器 / 硬件编码器 / 平台（装完 FFmpeg 后可重跑）
+  const refreshTools = useCallback(async (autoOpen = false) => {
+    try {
+      setTools(await CheckTools())
+      setToolsErr('')
+    } catch (e) {
+      setTools(null)
+      setToolsErr(String((e as Error)?.message || e))
+      if (autoOpen) setShowFFmpeg(true)
+    }
     CheckEncoders().then((list) => setEncoders(list || [])).catch(() => setEncoders([]))
     CheckHWEncoders().then((list) => {
       setHWEncoders(list || [])
       setHWEncoder((cur) => cur || (list && list.length ? list[0].id : ''))
     }).catch(() => setHWEncoders([]))
     CheckPlatform().then(setPlatform).catch(() => undefined)
+  }, [])
+
+  const handleInstallFFmpeg = useCallback(async () => {
+    setInstalling(true)
+    setInstallErr('')
+    setInstallPct(0)
+    try {
+      const st = await InstallFFmpeg()
+      if (st?.ok) {
+        await refreshTools()
+        setShowFFmpeg(false)
+      } else {
+        setInstallErr(st?.hint || '安装完成但仍无法运行 FFmpeg')
+      }
+    } catch (e) {
+      setInstallErr(String((e as Error)?.message || e))
+    } finally {
+      setInstalling(false)
+    }
+  }, [refreshTools])
+
+  const handlePickFFmpeg = useCallback(async () => {
+    setInstallErr('')
+    try {
+      const st = await PickFFmpegDir()
+      if (st?.ok) {
+        await refreshTools()
+        setShowFFmpeg(false)
+      } else if (st?.hint) {
+        setInstallErr(st.hint)
+      }
+    } catch (e) {
+      setInstallErr(String((e as Error)?.message || e))
+    }
+  }, [refreshTools])
+
+  useEffect(() => {
+    void refreshTools(true)
     LoadSettings().then((st) => {
       setCodec(st.codec === 'av1' ? 'av1' : 'h265')
       setQuality(st.quality >= 0 && st.quality <= 2 ? st.quality : 1)
@@ -414,7 +482,11 @@ function App() {
         setTimeout(() => pumpRef.current(), 0)
       })
     })
-    return () => { offProgress(); offDone(); offError(); offCancel() }
+    const offFF = Events.On(FfmpegProgress, (ev) => {
+      const p = ev.data as FFmpegProgress
+      setInstallPct(p?.percent || 0)
+    })
+    return () => { offProgress(); offDone(); offError(); offCancel(); offFF() }
   }, [routeEvent, setItems])
 
   const addPaths = useCallback(async (paths: string[]) => {
@@ -498,6 +570,56 @@ function App() {
     }
   }, [confirmDel, setItems])
 
+  // ===== 压缩历史 =====
+  const openHistory = useCallback(() => {
+    setShowHistory(true)
+    LoadHistory()
+      .then((list) => setHistory(list ?? []))
+      .catch((e) => setGlobalError(`读取历史失败：${String((e as Error)?.message || e)}`))
+  }, [])
+
+  const handleClearHistory = useCallback(async () => {
+    try {
+      await ClearHistory()
+      setHistory([])
+    } catch (e) {
+      setGlobalError(`清空历史失败：${String((e as Error)?.message || e)}`)
+    }
+  }, [])
+
+  const handleDeleteHistory = useCallback(async (id: string) => {
+    try {
+      await DeleteHistory(id)
+      setHistory((prev) => prev.filter((x) => x.id !== id))
+    } catch (e) {
+      setGlobalError(`删除记录失败：${String((e as Error)?.message || e)}`)
+    }
+  }, [])
+
+  // 把历史里存的编码参数还原到面板上（CRF / preset 反查档位下标）
+  const applyFromHistory = useCallback((e: HistoryEntry) => {
+    const isAv1 = e.codec === 'av1'
+    const qIdx = (isAv1 ? CRF_AV1 : CRF_H265).indexOf(e.crf)
+    const presetValues = isAv1 ? PRESETS_AV1.map((p) => p.value) : PRESETS_H265
+    const pIdx = presetValues.indexOf(e.preset)
+    skipPresetResetRef.current = true
+    setCodec(isAv1 ? 'av1' : 'h265')
+    setQuality(qIdx >= 0 ? qIdx : 1)
+    setPresetIdx(pIdx >= 0 ? pIdx : 3)
+    setAudioMode(e.audioMode || 'copy')
+    setHardware(!!e.hardware)
+    setHWEncoder(e.hwEncoder || '')
+    setMode(e.targetSizeMB > 0 ? 'target' : 'quality')
+    if (e.targetSizeMB > 0) setTargetGB(String(Math.round((e.targetSizeMB / 1024) * 100) / 100))
+    setSelectedPreset('')
+  }, [])
+
+  const handleReplay = useCallback(async (e: HistoryEntry) => {
+    applyFromHistory(e)
+    setShowHistory(false)
+    await addPaths([e.inputPath])
+  }, [applyFromHistory, addPaths])
+
   const handleTrial = useCallback(async (item: QueueItem) => {
     setItems((prev) => prev.map((i) => i.key === item.key ? { ...i, trialing: true, trial: undefined } : i))
     try {
@@ -571,6 +693,46 @@ function App() {
   const canStart = queuedCount > 0 && !!tools && encoders.length > 0
   const hwAvailable = hardware && hwEncoders.length > 0
   const osName = platform?.os === 'windows' ? 'Windows' : platform?.os === 'linux' ? 'Linux' : 'macOS'
+  const isMac = platform?.os !== 'windows' && platform?.os !== 'linux'
+  const modLabel = isMac ? '⌘' : 'Ctrl+'
+
+  // 快捷键：⌘/Ctrl+O 添加文件，⌘/Ctrl+Enter 开始压缩，Esc 取消
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey
+      if (mod && e.key.toLowerCase() === 'o') {
+        e.preventDefault()
+        if (!busy) void handlePick()
+        return
+      }
+      if (mod && e.key === 'Enter') {
+        e.preventDefault()
+        if (!busy && canStart) handleStart()
+        return
+      }
+      if (mod && e.key.toLowerCase() === 'w' && showHistory) {
+        e.preventDefault()
+        setShowHistory(false)
+        return
+      }
+      if (e.key === 'Escape' && showHistory) {
+        e.preventDefault()
+        setShowHistory(false)
+        return
+      }
+      if (e.key === 'Escape' && showFFmpeg && !installing) {
+        e.preventDefault()
+        setShowFFmpeg(false)
+        return
+      }
+      if (e.key === 'Escape' && busy) {
+        e.preventDefault()
+        void handleCancelAll()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [busy, canStart, handlePick, handleStart, handleCancelAll, showHistory, showFFmpeg, installing])
 
   const presetOptions: SelOption[] = [
     { value: '', label: '自定义参数', desc: '当前未套用档位' },
@@ -604,15 +766,29 @@ function App() {
     >
       <header className="topbar">
         <div className="brand-mark">
-          <img src="/brand.png" alt="视频压缩" draggable={false} />
+          <img src="/brand.png" alt="视频压缩" draggable={false} loading="eager" />
         </div>
         <div className="brand-text">
           <h1>视频压缩</h1>
           <span className="subtitle">H.265 / AV1 · 本地处理，不上传</span>
         </div>
-        <div className="tool-status">
-          <span className={`dot ${toolsErr ? 'err' : tools ? 'ok' : ''}`} />
-          {toolsErr ? 'FFmpeg 不可用' : tools ? `FFmpeg ${tools} · ${osName}` : '检测中…'}
+        <div className="topbar-right">
+          <button className="btn-mini" onClick={openHistory} title="查看压缩历史">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" className="btn-ico">
+              <circle cx="12" cy="12" r="8.5" />
+              <path d="M12 7.5V12l3 2" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            历史
+          </button>
+          <button
+            type="button"
+            className={`tool-status ${toolsErr ? 'clickable' : ''}`}
+            onClick={toolsErr ? () => setShowFFmpeg(true) : undefined}
+            title={toolsErr ? '点击安装 FFmpeg' : ''}
+          >
+            <span className={`dot ${toolsErr ? 'err' : tools ? 'ok' : ''}`} />
+            {toolsErr ? 'FFmpeg 不可用 · 点击安装' : tools ? `FFmpeg ${tools} · ${osName}` : '检测中…'}
+          </button>
         </div>
       </header>
 
@@ -922,8 +1098,94 @@ function App() {
 
       <footer className="footer">
         <span>H.265 / AV1 · CRF 恒定质量 · 试压 + 画质评分 · {osName}</span>
+        <span className="shortcut-hint">{`${modLabel}O 添加 · ${modLabel}↩ 开始 · Esc 取消`}</span>
         <span>文件全程在本机处理</span>
       </footer>
+
+      {showHistory && (
+        <div className="modal-mask" onClick={() => setShowHistory(false)}>
+          <div className="modal" onClick={(ev) => ev.stopPropagation()}>
+            <div className="modal-head">
+              <h3 className="section-title">压缩历史 <span className="count">{history.length}</span></h3>
+              <div className="head-actions">
+                {history.length > 0 && <button className="btn-mini" onClick={() => void handleClearHistory()}>清空</button>}
+                <button className="btn-mini" onClick={() => setShowHistory(false)}>{modLabel}W 关闭</button>
+              </div>
+            </div>
+            <div className="modal-body">
+              {history.length === 0 ? (
+                <div className="modal-empty">还没有压缩记录，压完一个文件就会出现在这里。</div>
+              ) : (
+                history.map((e) => {
+                  const isAv1 = e.codec === 'av1'
+                  const grew = e.ratio >= 1
+                  return (
+                    <div className="hrow" key={e.id}>
+                      <div className="hrow-main">
+                        <div className="hname" title={e.outputPath || e.inputPath}>{e.name}</div>
+                        <div className="hmeta">
+                          <span>{isAv1 ? 'AV1' : 'H.265'}</span>
+                          <span>{e.targetSizeMB > 0 ? `目标 ${formatBytes(e.targetSizeMB * 1024 * 1024)}` : `CRF ${e.crf}`}</span>
+                          <span>{e.preset}</span>
+                          <span>{e.hardware ? '硬件' : 'CPU'}</span>
+                          <span>{formatWhen(e.finishedAt)}</span>
+                        </div>
+                        <div className="hsize">
+                          {formatBytes(e.inputBytes)} → {formatBytes(e.outputBytes)}
+                          <b className={grew ? 'grew' : ''}>
+                            {grew ? `大 ${((e.ratio - 1) * 100).toFixed(0)}%` : `省 ${((1 - e.ratio) * 100).toFixed(0)}%`}
+                          </b>
+                          {e.qualityLabel ? <span className="hquality"> · {e.qualityLabel}</span> : null}
+                          <span className="htime"> · {formatDuration(e.elapsedSec)}</span>
+                        </div>
+                      </div>
+                      <div className="hrow-actions">
+                        <button className="btn-mini" onClick={() => void handleReplay(e)} title="用这套参数把文件加回队列">再压一次</button>
+                        <button className="btn-mini danger" onClick={() => void handleDeleteHistory(e.id)} title="删除这条记录">×</button>
+                      </div>
+                    </div>
+                  )
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showFFmpeg && (
+        <div className="modal-mask" onClick={() => { if (!installing) setShowFFmpeg(false) }}>
+          <div className="modal ffmpeg-modal" onClick={(ev) => ev.stopPropagation()}>
+            <div className="modal-head">
+              <h3 className="section-title">需要 FFmpeg</h3>
+              {!installing && <button className="btn-mini" onClick={() => setShowFFmpeg(false)}>关闭</button>}
+            </div>
+            <div className="modal-body">
+              <p className="ff-note">
+                压缩依赖 FFmpeg（ffmpeg + ffprobe 两个程序）。可以自动下载一份存到本机，也可以指定你已经装好的位置。
+              </p>
+              {installing ? (
+                <div className="ff-progress">
+                  <div className="qtrack"><div className="qfill" style={{ width: `${Math.max(2, installPct)}%` }} /></div>
+                  <div className="hint-line">
+                    正在下载 ffmpeg / ffprobe… {installPct > 0 ? `${installPct.toFixed(0)}%` : '连接中'}
+                    （约 20–30MB，网速慢时一两分钟）
+                  </div>
+                </div>
+              ) : (
+                <div className="ff-actions">
+                  <button className="btn-primary" onClick={() => void handleInstallFFmpeg()}>自动下载安装</button>
+                  <button className="btn-mini" onClick={() => void handlePickFFmpeg()}>选择已安装的文件夹</button>
+                  <button className="btn-mini" onClick={() => { OpenFFmpegPage().catch(() => undefined) }}>打开下载页</button>
+                </div>
+              )}
+              {installErr && <div className="global-error ff-error">{installErr}</div>}
+              <div className="hint-line">
+                自动下载失败时：macOS 可 <b>brew install ffmpeg</b>，Windows 解压官方包后选到它的 bin 目录即可。
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

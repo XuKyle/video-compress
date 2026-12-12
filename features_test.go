@@ -2,6 +2,8 @@ package main
 
 import (
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -109,5 +111,116 @@ func TestDeleteOutput(t *testing.T) {
 	// 空路径直接报错
 	if err := svc.DeleteOutput("  "); err == nil {
 		t.Fatal("空路径应当报错")
+	}
+}
+
+func TestHistoryRoundTrip(t *testing.T) {
+	t.Setenv("VC_CONFIG_DIR", t.TempDir())
+	svc := &CompressService{}
+
+	if err := svc.appendHistory(HistoryEntry{Name: "a.mp4", Ratio: 0.5}); err != nil {
+		t.Fatalf("写历史失败: %v", err)
+	}
+	if err := svc.appendHistory(HistoryEntry{Name: "b.mp4", Ratio: 1.2}); err != nil {
+		t.Fatalf("写历史失败: %v", err)
+	}
+
+	list, err := svc.LoadHistory()
+	if err != nil {
+		t.Fatalf("读历史失败: %v", err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("应有 2 条记录，实际 %d", len(list))
+	}
+	if list[0].Name != "b.mp4" {
+		t.Errorf("最新记录应在最前，实际 %s", list[0].Name)
+	}
+	if list[0].ID == "" {
+		t.Error("记录应带 ID")
+	}
+
+	if err := svc.DeleteHistory(list[0].ID); err != nil {
+		t.Fatalf("删除记录失败: %v", err)
+	}
+	if list, _ := svc.LoadHistory(); len(list) != 1 || list[0].Name != "a.mp4" {
+		t.Errorf("删除后应只剩 a.mp4")
+	}
+
+	if err := svc.ClearHistory(); err != nil {
+		t.Fatalf("清空失败: %v", err)
+	}
+	if list, _ := svc.LoadHistory(); len(list) != 0 {
+		t.Errorf("清空后应为空，实际 %d", len(list))
+	}
+}
+
+func TestResolveFFmpeg(t *testing.T) {
+	st := resolveFFmpeg()
+	if !st.OK {
+		t.Skipf("本机没有可用的 ffmpeg，跳过（hint=%s）", st.Hint)
+	}
+	if st.Version == "" || st.Version == "unknown" {
+		t.Errorf("版本号解析失败: %+v", st)
+	}
+	if st.Dir == "" {
+		t.Errorf("应记录 ffmpeg 所在目录: %+v", st)
+	}
+	if !st.CanDownload && downloadKey() != "" {
+		t.Errorf("当前平台 %s 应支持自动下载", st.Platform)
+	}
+	// ffprobe 必须和 ffmpeg 成套存在，否则选轨/探测会失败
+	if ffprobePath() == "ffprobe" || ffprobePath() == "" {
+		t.Errorf("ffprobe 未解析到实际路径: %s", ffprobePath())
+	}
+}
+
+func TestCheckToolsFindsFFmpeg(t *testing.T) {
+	svc := &CompressService{}
+	ver, err := svc.CheckTools()
+	if err != nil {
+		t.Skipf("本机没有 ffmpeg，跳过: %v", err)
+	}
+	if ver == "" || ver == "unknown" {
+		t.Errorf("版本号异常: %q", ver)
+	}
+}
+
+func TestUseFFmpegDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 下用 .exe，这里用脚本模拟不方便")
+	}
+	t.Setenv("VC_CONFIG_DIR", t.TempDir())
+	dir := t.TempDir()
+	for _, name := range []string{"ffmpeg", "ffprobe"} {
+		path := filepath.Join(dir, name)
+		script := "#!/bin/sh\necho \"ffmpeg version 9.9-fake Copyright\"\n"
+		if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { resolveFFmpeg() }) // 别把全局路径留在假二进制上
+
+	svc := &CompressService{}
+	st, err := svc.UseFFmpegDir(dir)
+	if err != nil {
+		t.Fatalf("启用目录失败: %v", err)
+	}
+	if !st.OK || st.Version != "9.9-fake" {
+		t.Errorf("状态异常: %+v", st)
+	}
+	if ffmpegPath() != filepath.Join(dir, "ffmpeg") {
+		t.Errorf("ffmpeg 路径未切换: %s", ffmpegPath())
+	}
+
+	// 选到“解压包根目录”时应该自动下钻 bin/
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"ffmpeg", "ffprobe"} {
+		_ = os.WriteFile(filepath.Join(root, "bin", name), []byte("#!/bin/sh\necho \"ffmpeg version 8.8-bin\"\n"), 0o755)
+	}
+	if st2, err := svc.UseFFmpegDir(root); err != nil || st2.Version != "8.8-bin" {
+		t.Errorf("bin 子目录兜底失败: %+v %v", st2, err)
 	}
 }
