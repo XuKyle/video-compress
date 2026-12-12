@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
@@ -37,7 +36,7 @@ func measureQuality(input, output string, inSeek, outSeek, sampleSec float64) Qu
 			"-ss", fmt.Sprintf("%.3f", outSeek), "-t", fmt.Sprintf("%.3f", sampleSec), "-i", output,
 			"-lavfi", filter, "-an", "-f", "null", "-",
 		}
-		cmd := exec.Command(ffmpegPath(), args...)
+		cmd := newCmd(ffmpegPath(), args...)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			return 0

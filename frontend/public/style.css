@@ -474,3 +474,30 @@ input[type="number"]:focus, input[type="text"]:focus {
 .ff-error { margin: 12px 0 0; white-space: pre-wrap; word-break: break-word; }
 .ffmpeg-modal .hint-line { margin-top: 12px; line-height: 1.6; }
 .ffmpeg-modal .hint-line b { color: var(--text-2); font-weight: 600; }
+
+/* ============ 压缩前体积预估 ============ */
+.estimate-card {
+  margin-top: 14px; padding: 11px 13px;
+  border: 1px solid var(--accent-soft-2); background: var(--accent-soft);
+  border-radius: var(--radius-sm);
+  transition: opacity .18s, border-color .18s, background .18s;
+  --wails-draggable: no-drag;
+}
+.estimate-card.busy { opacity: .62; }
+.estimate-top { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; }
+.estimate-title { font-size: 11px; font-weight: 600; color: var(--muted); }
+.estimate-num {
+  font-size: 15px; font-weight: 700; color: var(--accent);
+  font-variant-numeric: tabular-nums; letter-spacing: -.01em;
+}
+.estimate-num.dim { font-size: 12px; font-weight: 500; color: var(--faint); }
+.estimate-delta { font-size: 11px; font-weight: 600; color: var(--success); }
+.estimate-sub {
+  margin-top: 5px; font-size: 10.5px; color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.estimate-sep { margin: 0 6px; opacity: .45; }
+.estimate-note { margin-top: 6px; font-size: 10.5px; line-height: 1.55; color: var(--faint); }
+.estimate-card.grew { border-color: var(--danger-border); background: var(--danger-soft); }
+.estimate-card.grew .estimate-num,
+.estimate-card.grew .estimate-delta { color: var(--danger); }

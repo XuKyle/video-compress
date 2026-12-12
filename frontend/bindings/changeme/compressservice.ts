@@ -73,6 +73,13 @@ export function DeleteOutput(path: string): $CancellablePromise<void> {
 }
 
 /**
+ * EstimateSize 估算「按当前参数压缩后」的输出体积。
+ */
+export function EstimateSize(opts: $models.CompressOptions): $CancellablePromise<$models.SizeEstimate> {
+    return $Call.ByID(1936755390, opts);
+}
+
+/**
  * FFmpegStatus 返回当前状态，供界面展示与引导安装。
  */
 export function FFmpegStatus(): $CancellablePromise<$models.FFmpegStatus> {

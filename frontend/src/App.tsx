@@ -9,6 +9,7 @@ import {
   ClearHistory,
   DeleteHistory,
   DeleteOutput,
+  EstimateSize,
   InstallFFmpeg,
   LoadHistory,
   LoadSettings,
@@ -35,6 +36,7 @@ import type {
   MediaStream,
   PlatformInfo,
   QualityScore,
+  SizeEstimate,
   TrialResult,
   UserPreset,
 } from '../bindings/changeme/models'
@@ -292,6 +294,9 @@ function App() {
   const [confirmDel, setConfirmDel] = useState<string | null>(null)
   const [history, setHistory] = useState<HistoryEntry[]>([])
   const [showHistory, setShowHistory] = useState(false)
+  // 压缩前的体积预估（参数或首个文件变化时重算，带防抖）
+  const [estimate, setEstimate] = useState<SizeEstimate | null>(null)
+  const [estimating, setEstimating] = useState(false)
 
   const itemsRef = useRef<QueueItem[]>([])
   const seqRef = useRef(0)
@@ -354,6 +359,32 @@ function App() {
       targetSizeMB: p.mode === 'target' ? Number(p.targetGB) * 1024 : 0,
     }
   }, [])
+
+  // 预估只针对队列里的第一个文件：参数是全局共享的，逐条算会让 ffprobe 反复跑。
+  // 拖入新文件、改参数都会重算，防抖 320ms 避免拖输入框时卡顿。
+  const estimateKey = (items[0]?.keepStreams || []).join(',')
+  const estimatePath = items[0]?.media?.path || ''
+  useEffect(() => {
+    const item = itemsRef.current[0]
+    if (!item?.media?.path) {
+      setEstimate(null)
+      setEstimating(false)
+      return
+    }
+    let alive = true
+    setEstimating(true)
+    const timer = setTimeout(() => {
+      EstimateSize(buildOptions(item))
+        .then((e) => { if (alive) setEstimate(e) })
+        .catch(() => { if (alive) setEstimate(null) })
+        .finally(() => { if (alive) setEstimating(false) })
+    }, 320)
+    return () => { alive = false; clearTimeout(timer) }
+  }, [estimatePath, estimateKey, codec, quality, presetIdx, audioMode, hardware, hwEncoder, mode, targetGB, buildOptions])
+
+  const estSrcBytes = items[0]?.media?.sizeBytes || 0
+  const estGrew = !!estimate && estSrcBytes > 0 && estimate.estimatedBytes >= estSrcBytes
+  const estPct = estimate && estSrcBytes > 0 ? Math.round((estimate.estimatedBytes / estSrcBytes - 1) * 100) : 0
 
   const startTask = useCallback(async (item: QueueItem) => {
     setItems((prev) => prev.map((i) => i.key === item.key
@@ -1089,6 +1120,36 @@ function App() {
                 )}
                 {codec === 'h265' && hwEncoders.length === 0 && (
                   <div className="hint-line">本机无硬件 H.265 编码器，使用 CPU 软编码</div>
+                )}
+
+                {items[0]?.media && (
+                  <div className={`estimate-card${estimating ? ' busy' : ''}${estGrew ? ' grew' : ''}`}>
+                    <div className="estimate-top">
+                      <span className="estimate-title">预计输出</span>
+                      {estimate ? (
+                        <>
+                          <span className="estimate-num">{formatBytes(estimate.estimatedBytes)}</span>
+                          {estSrcBytes > 0 && (
+                            <span className="estimate-delta">
+                              {estPct >= 0 ? `比原文件大 ${estPct}%` : `省 ${-estPct}%`}
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        <span className="estimate-num dim">{estimating ? '估算中…' : '—'}</span>
+                      )}
+                    </div>
+                    {estimate && (
+                      <div className="estimate-sub">
+                        区间 {formatBytes(estimate.lowBytes)} – {formatBytes(estimate.highBytes)}
+                        <span className="estimate-sep">·</span>
+                        {estimate.method === 'target'
+                          ? '按目标体积两遍编码'
+                          : `视频 ${Math.max(1, Math.round(estimate.videoKbps))} kbps · 音频 ${Math.round(estimate.audioKbps)} kbps`}
+                      </div>
+                    )}
+                    {estimate?.note && <div className="estimate-note">{estimate.note}</div>}
+                  </div>
                 )}
               </section>
             </div>

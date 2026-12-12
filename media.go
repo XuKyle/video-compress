@@ -17,6 +17,8 @@ type MediaStream struct {
 	Title    string `json:"title"`
 	Channels int    `json:"channels"`
 	Default  bool   `json:"default"`
+	// BitrateKbps 是该轨自身码率，源文件没写时可能为 0
+	BitrateKbps float64 `json:"bitrateKbps"`
 }
 
 // MediaInfo 是 ffprobe 探测出的媒体概要信息。
@@ -62,6 +64,7 @@ type probeResult struct {
 		Channels     int    `json:"channels"`
 		AvgFrameRate string `json:"avg_frame_rate"`
 		RFrameRate   string `json:"r_frame_rate"`
+		BitRate      string `json:"bit_rate"`
 		Tags         struct {
 			Language string `json:"language"`
 			Title    string `json:"title"`
@@ -77,7 +80,7 @@ var errNoVideo = fmt.Errorf("文件中没有视频流")
 // Probe 用 ffprobe 读取媒体信息。
 func Probe(path string) (MediaInfo, error) {
 	var info MediaInfo
-	cmd := exec.Command(ffprobePath(), "-v", "error", "-print_format", "json",
+	cmd := newCmd(ffprobePath(), "-v", "error", "-print_format", "json",
 		"-show_format", "-show_streams", path)
 	out, err := cmd.Output()
 	if err != nil {
@@ -108,6 +111,9 @@ func Probe(path string) (MediaInfo, error) {
 			Index: s.Index, Type: s.CodecType, Codec: s.CodecName,
 			Language: s.Tags.Language, Title: s.Tags.Title,
 			Channels: s.Channels, Default: s.Disposition.Default == 1,
+		}
+		if kbps, err := strconv.ParseFloat(s.BitRate, 64); err == nil && kbps > 0 {
+			ms.BitrateKbps = kbps / 1000
 		}
 		if ms.Type == "video" || ms.Type == "audio" || ms.Type == "subtitle" {
 			info.Streams = append(info.Streams, ms)

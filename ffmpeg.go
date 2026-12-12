@@ -209,7 +209,7 @@ func resolveFFmpeg() FFmpegStatus {
 
 // ffmpegVersion 执行 -version 取版本号。
 func ffmpegVersion() (string, error) {
-	out, err := exec.Command(ffmpegPath(), "-version").Output()
+	out, err := newCmd(ffmpegPath(), "-version").Output()
 	if err != nil {
 		return "", fmt.Errorf("执行 ffmpeg 失败: %w", err)
 	}

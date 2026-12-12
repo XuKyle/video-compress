@@ -263,6 +263,11 @@ export interface MediaStream {
     "title": string;
     "channels": number;
     "default": boolean;
+
+    /**
+     * BitrateKbps 是该轨自身码率，源文件没写时可能为 0
+     */
+    "bitrateKbps": number;
 }
 
 /**
@@ -300,6 +305,30 @@ export interface QualityScore {
      * 人话结论
      */
     "label": string;
+}
+
+/**
+ * SizeEstimate 是压缩前的输出体积预估。
+ * 这不是精确值：x265/AV1 都是恒定质量编码，最终体积由画面内容决定，
+ * 这里用「每像素码率」经验模型 + 源文件本身的码率反推内容复杂度。
+ */
+export interface SizeEstimate {
+    "estimatedBytes": number;
+    "lowBytes": number;
+    "highBytes": number;
+    "videoKbps": number;
+    "audioKbps": number;
+
+    /**
+     * target（按目标体积编码）| model（经验模型）
+     */
+    "method": string;
+
+    /**
+     * high | medium | low
+     */
+    "confidence": string;
+    "note": string;
 }
 
 /**

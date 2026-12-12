@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -186,7 +185,7 @@ func (s *CompressService) CheckTools() (string, error) {
 
 // CheckEncoders 返回本机 ffmpeg 可用的视频编码器，供前端决定哪些档位可点。
 func (s *CompressService) CheckEncoders() ([]string, error) {
-	out, err := exec.Command(ffmpegPath(), "-hide_banner", "-encoders").Output()
+	out, err := newCmd(ffmpegPath(), "-hide_banner", "-encoders").Output()
 	if err != nil {
 		return nil, fmt.Errorf("读取 ffmpeg 编码器失败: %w", err)
 	}
@@ -347,7 +346,7 @@ func (s *CompressService) TrialCompress(req TrialRequest) (TrialResult, error) {
 	opts.OutputPath = tmpPath
 	args := buildTrialArgs(opts, start, dur)
 	started := time.Now()
-	cmd := exec.Command(ffmpegPath(), args...)
+	cmd := newCmd(ffmpegPath(), args...)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -441,7 +440,7 @@ func (s *CompressService) runTask(ctx context.Context, taskID string, opts Compr
 		}
 
 		args := buildFFmpegArgs(opts, info, targetBitrate, pass, passes, passLog)
-		cmd := exec.CommandContext(ctx, ffmpegPath(), args...)
+		cmd := newCmdContext(ctx, ffmpegPath(), args...)
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {
 			s.emitError(taskID, fmt.Errorf("创建 ffmpeg 管道失败: %w", err))

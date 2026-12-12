@@ -22,6 +22,7 @@ export type {
     MediaStream,
     PlatformInfo,
     QualityScore,
+    SizeEstimate,
     TrialRequest,
     TrialResult,
     UserPreset
