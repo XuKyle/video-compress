@@ -29,10 +29,32 @@ export function CheckEncoders(): $CancellablePromise<string[] | null> {
 }
 
 /**
+ * CheckHWEncoders 探测本机 ffmpeg 实际编译进去的硬件 H.265 编码器。
+ * 不按操作系统猜测——用户可能装了带 NVENC 的自定义 ffmpeg。
+ */
+export function CheckHWEncoders(): $CancellablePromise<$models.HWEncoder[] | null> {
+    return $Call.ByID(636184011);
+}
+
+/**
+ * CheckPlatform 返回运行环境信息。
+ */
+export function CheckPlatform(): $CancellablePromise<$models.PlatformInfo> {
+    return $Call.ByID(2899355816);
+}
+
+/**
  * CheckTools 检查 ffmpeg / ffprobe 是否可用。
  */
 export function CheckTools(): $CancellablePromise<string> {
     return $Call.ByID(1595956406);
+}
+
+/**
+ * LoadSettings 读取设置，首次运行或文件损坏时返回默认值。
+ */
+export function LoadSettings(): $CancellablePromise<$models.AppSettings> {
+    return $Call.ByID(1260492804);
 }
 
 /**
@@ -64,8 +86,23 @@ export function Probe(path: string): $CancellablePromise<$models.MediaInfo> {
 }
 
 /**
+ * SaveSettings 写入设置（原子替换，避免写一半崩溃留下坏文件）。
+ */
+export function SaveSettings(st: $models.AppSettings): $CancellablePromise<void> {
+    return $Call.ByID(2921313189, st);
+}
+
+/**
  * StartCompress 启动压缩任务，立即返回 taskId；进度/完成/失败通过事件推送。
  */
 export function StartCompress(opts: $models.CompressOptions): $CancellablePromise<string> {
     return $Call.ByID(3749117387, opts);
+}
+
+/**
+ * TrialCompress 截取一小段按当前参数试压，同步返回体积与画质评分。
+ * 用途：全片压制前先用 20 秒确认参数，避免白等一小时。
+ */
+export function TrialCompress(req: $models.TrialRequest): $CancellablePromise<$models.TrialResult> {
+    return $Call.ByID(2698314631, req);
 }

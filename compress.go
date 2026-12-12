@@ -23,7 +23,9 @@ type CompressOptions struct {
 	CRF          int     `json:"crf"`          // h265: 18-30；av1: 28-40（不同刻度，前端负责映射）
 	Preset       string  `json:"preset"`       // h265: ultrafast..veryslow；av1: 0-13（数字越大越快）
 	AudioMode    string  `json:"audioMode"`    // copy | aac | none
-	Hardware     bool    `json:"hardware"`     // 仅 h265 有效：hevc_videotoolbox（macOS）
+	Hardware     bool    `json:"hardware"`     // 仅 h265 有效
+	HWEncoder    string  `json:"hwEncoder"`    // videotoolbox | qsv | nvenc | amf
+	KeepStreams  []int   `json:"keepStreams"`  // 要保留的流 index；nil/空 = 全部保留
 	TargetSizeMB float64 `json:"targetSizeMB"` // >0 时启用两遍编码锁定体积
 }
 
@@ -43,12 +45,30 @@ type CompressProgress struct {
 
 // CompressResult 通过 "compress:done" 事件推送。
 type CompressResult struct {
-	TaskID       string  `json:"taskId"`
-	OutputPath   string  `json:"outputPath"`
-	InputBytes   int64   `json:"inputBytes"`
-	OutputBytes  int64   `json:"outputBytes"`
-	Ratio        float64 `json:"ratio"` // output/input，越小压得越狠
-	DurationSec  float64 `json:"durationSec"`
+	TaskID      string       `json:"taskId"`
+	OutputPath  string       `json:"outputPath"`
+	InputBytes  int64        `json:"inputBytes"`
+	OutputBytes int64        `json:"outputBytes"`
+	Ratio       float64      `json:"ratio"` // output/input，越小压得越狠
+	DurationSec float64      `json:"durationSec"`
+	Quality     QualityScore `json:"quality"` // 抽样画质评分
+}
+
+// TrialRequest 是片段试压参数。
+type TrialRequest struct {
+	Options     CompressOptions `json:"options"`
+	StartSec    float64         `json:"startSec"`    // <=0 时自动取全片 1/3 处
+	DurationSec float64         `json:"durationSec"` // <=0 时默认 20 秒
+}
+
+// TrialResult 是试压结果，同步返回。
+type TrialResult struct {
+	OutputBytes   int64        `json:"outputBytes"`
+	OriginalBytes int64        `json:"originalBytes"` // 同片段原片大小（按码率估算）
+	EstimatedMB   float64      `json:"estimatedMB"`   // 按当前码率推算的全片体积
+	Quality       QualityScore `json:"quality"`
+	OutputPath    string       `json:"outputPath"`
+	DurationSec   float64      `json:"durationSec"` // 试压耗时
 }
 
 // CompressError 通过 "compress:error" 事件推送。
@@ -234,6 +254,109 @@ func (s *CompressService) CancelCompress(taskID string) error {
 	return nil
 }
 
+// TrialCompress 截取一小段按当前参数试压，同步返回体积与画质评分。
+// 用途：全片压制前先用 20 秒确认参数，避免白等一小时。
+func (s *CompressService) TrialCompress(req TrialRequest) (TrialResult, error) {
+	var result TrialResult
+	if req.Options.InputPath == "" {
+		return result, fmt.Errorf("请先选择输入文件")
+	}
+	opts := req.Options
+	if opts.Codec != "av1" {
+		opts.Codec = "h265"
+	}
+	if opts.CRF < 0 || opts.CRF > 63 {
+		opts.CRF = 24
+	}
+	if opts.Preset == "" {
+		if opts.Codec == "av1" {
+			opts.Preset = "6"
+		} else {
+			opts.Preset = "medium"
+		}
+	}
+	if opts.AudioMode == "" {
+		opts.AudioMode = "copy"
+	}
+	if opts.Codec == "av1" {
+		opts.Hardware = false
+	}
+	// 试压永远用 CRF 单遍，忽略目标体积模式（短片段锁体积没有意义）。
+	opts.TargetSizeMB = 0
+
+	info, err := Probe(opts.InputPath)
+	if err != nil {
+		return result, err
+	}
+	start := req.StartSec
+	if start <= 0 {
+		start = info.DurationSec / 3
+	}
+	dur := req.DurationSec
+	if dur <= 0 || dur > 30 {
+		dur = 20
+	}
+	if start+dur > info.DurationSec {
+		start = info.DurationSec - dur
+	}
+	if start < 0 {
+		start = 0
+	}
+
+	tmp, err := os.CreateTemp("", "vc-trial-*.mp4")
+	if err != nil {
+		return result, fmt.Errorf("创建试压临时文件失败: %w", err)
+	}
+	tmpPath := tmp.Name()
+	tmp.Close()
+	os.Remove(tmpPath)
+	defer os.Remove(tmpPath)
+
+	opts.OutputPath = tmpPath
+	args := buildTrialArgs(opts, start, dur)
+	started := time.Now()
+	cmd := exec.Command("ffmpeg", args...)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if len(msg) > 500 {
+			msg = msg[len(msg)-500:]
+		}
+		return result, fmt.Errorf("试压失败: %v\n%s", err, msg)
+	}
+	result.DurationSec = time.Since(started).Seconds()
+
+	outInfo, err := os.Stat(tmpPath)
+	if err != nil {
+		return result, fmt.Errorf("读取试压结果失败: %w", err)
+	}
+	result.OutputBytes = outInfo.Size()
+	// 原片段大小按全片平均码率估算，仅作对比参考。
+	result.OriginalBytes = int64(info.BitrateKbps * 1000 * dur / 8)
+	if info.DurationSec > 0 && dur > 0 {
+		result.EstimatedMB = float64(outInfo.Size()) / dur * info.DurationSec / 1024 / 1024
+	}
+
+	// 输入从第 start 秒截取，输出片段从 0 开始。
+	sample := dur
+	if sample > 6 {
+		sample = 6
+	}
+	result.Quality = measureQuality(opts.InputPath, tmpPath, start, 0, sample)
+	return result, nil
+}
+
+// buildTrialArgs 在普通参数基础上加裁剪区间，输出走单文件而非 -progress 管道。
+func buildTrialArgs(opts CompressOptions, start, dur float64) []string {
+	args := []string{"-y", "-hide_banner", "-loglevel", "error", "-nostdin",
+		"-ss", fmt.Sprintf("%.3f", start), "-t", fmt.Sprintf("%.3f", dur), "-i", opts.InputPath}
+	args = append(args, videoArgs(opts, 0, 1, 1, "")...)
+	args = append(args, streamArgs(opts)...)
+	args = append(args, "-movflags", "+faststart", opts.OutputPath)
+	return args
+}
+
 func (s *CompressService) runTask(ctx context.Context, taskID string, opts CompressOptions, info MediaInfo) {
 	defer func() {
 		s.mu.Lock()
@@ -336,6 +459,16 @@ func (s *CompressService) runTask(ctx context.Context, taskID string, opts Compr
 	if info.SizeBytes > 0 {
 		ratio = float64(outInfo.Size()) / float64(info.SizeBytes)
 	}
+	// 正式压缩后抽样评分：从原片 1/3 处取 6 秒，输出同位置。
+	sampleStart := info.DurationSec / 3
+	sample := 6.0
+	if sampleStart+sample > info.DurationSec {
+		sampleStart = info.DurationSec - sample
+	}
+	if sampleStart < 0 {
+		sampleStart = 0
+	}
+	quality := measureQuality(opts.InputPath, opts.OutputPath, sampleStart, sampleStart, sample)
 	s.app.Event.Emit("compress:done", CompressResult{
 		TaskID:      taskID,
 		OutputPath:  opts.OutputPath,
@@ -343,6 +476,7 @@ func (s *CompressService) runTask(ctx context.Context, taskID string, opts Compr
 		OutputBytes: outInfo.Size(),
 		Ratio:       ratio,
 		DurationSec: time.Since(started).Seconds(),
+		Quality:     quality,
 	})
 }
 
@@ -416,9 +550,9 @@ func (s *CompressService) emitError(taskID string, err error) {
 	s.app.Event.Emit("compress:error", CompressError{TaskID: taskID, Message: err.Error()})
 }
 
-func buildFFmpegArgs(opts CompressOptions, info MediaInfo, targetKbps float64, pass, passes int, passLog string) []string {
-	args := []string{"-y", "-hide_banner", "-loglevel", "error", "-nostdin", "-i", opts.InputPath}
-
+// videoArgs 只构造视频编码相关参数，试压与正式压缩共用。
+func videoArgs(opts CompressOptions, targetKbps float64, pass, passes int, passLog string) []string {
+	args := []string{}
 	if opts.Codec == "av1" {
 		// SVT-AV1：preset 是 0-13 的数字（越大越快），CRF 刻度与 x265 不同，由前端映射后传入。
 		args = append(args, "-c:v", "libsvtav1", "-preset", opts.Preset)
@@ -430,15 +564,19 @@ func buildFFmpegArgs(opts CompressOptions, info MediaInfo, targetKbps float64, p
 			args = append(args, "-crf", fmt.Sprintf("%d", opts.CRF))
 		}
 	} else if opts.Hardware {
-		// VideoToolbox 用 -q:v 控制质量，范围 1-100，越大越好
-		q := 100 - opts.CRF
-		if q < 1 {
-			q = 1
+		// 硬件编码器按平台抽象：不同厂商的质量刻度完全不同。
+		encoder := "hevc_videotoolbox"
+		switch opts.HWEncoder {
+		case "qsv":
+			encoder = "hevc_qsv"
+		case "nvenc":
+			encoder = "hevc_nvenc"
+		case "amf":
+			encoder = "hevc_amf"
 		}
-		if q > 100 {
-			q = 100
-		}
-		args = append(args, "-c:v", "hevc_videotoolbox", "-q:v", fmt.Sprintf("%d", q), "-tag:v", "hvc1")
+		args = append(args, "-c:v", encoder)
+		args = append(args, hwQualityArgs(opts.HWEncoder, opts.CRF)...)
+		args = append(args, "-tag:v", "hvc1")
 	} else {
 		args = append(args, "-c:v", "libx265", "-preset", opts.Preset, "-tag:v", "hvc1")
 		if targetKbps > 0 {
@@ -448,7 +586,27 @@ func buildFFmpegArgs(opts CompressOptions, info MediaInfo, targetKbps float64, p
 			args = append(args, "-crf", fmt.Sprintf("%d", opts.CRF), "-x265-params", "log-level=error")
 		}
 	}
+	return args
+}
 
+// streamArgs 构造流选择与音频策略。
+// KeepStreams 非空时按 index 精确选轨（含字幕），否则沿用简单音轨策略。
+func streamArgs(opts CompressOptions) []string {
+	args := []string{}
+	if len(opts.KeepStreams) > 0 {
+		for _, idx := range opts.KeepStreams {
+			args = append(args, "-map", fmt.Sprintf("0:%d", idx))
+		}
+		// 字幕在 MP4 里需转 mov_text；原样 copy 的 ASS/SRT 无法进 MP4。
+		args = append(args, "-c:s", "mov_text")
+		switch opts.AudioMode {
+		case "aac":
+			args = append(args, "-c:a", "aac", "-b:a", "128k")
+		default:
+			args = append(args, "-c:a", "copy")
+		}
+		return args
+	}
 	switch opts.AudioMode {
 	case "none":
 		args = append(args, "-an")
@@ -457,7 +615,13 @@ func buildFFmpegArgs(opts CompressOptions, info MediaInfo, targetKbps float64, p
 	default:
 		args = append(args, "-c:a", "copy")
 	}
+	return args
+}
 
+func buildFFmpegArgs(opts CompressOptions, info MediaInfo, targetKbps float64, pass, passes int, passLog string) []string {
+	args := []string{"-y", "-hide_banner", "-loglevel", "error", "-nostdin", "-i", opts.InputPath}
+	args = append(args, videoArgs(opts, targetKbps, pass, passes, passLog)...)
+	args = append(args, streamArgs(opts)...)
 	args = append(args, "-movflags", "+faststart", "-progress", "pipe:1", "-nostats")
 	if pass == 2 || passes == 1 {
 		args = append(args, opts.OutputPath)

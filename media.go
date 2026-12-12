@@ -8,20 +8,32 @@ import (
 	"strings"
 )
 
+// MediaStream 是一条音视频/字幕流的描述，用于前端选择保留哪些轨。
+type MediaStream struct {
+	Index    int    `json:"index"`
+	Type     string `json:"type"` // video | audio | subtitle
+	Codec    string `json:"codec"`
+	Language string `json:"language"`
+	Title    string `json:"title"`
+	Channels int    `json:"channels"`
+	Default  bool   `json:"default"`
+}
+
 // MediaInfo 是 ffprobe 探测出的媒体概要信息。
 type MediaInfo struct {
-	Path        string  `json:"path"`
-	Name        string  `json:"name"`
-	SizeBytes   int64   `json:"sizeBytes"`
-	DurationSec float64 `json:"durationSec"`
-	Width       int     `json:"width"`
-	Height      int     `json:"height"`
-	FPS         float64 `json:"fps"`
-	VideoCodec  string  `json:"videoCodec"`
-	AudioCodec  string  `json:"audioCodec"`
-	Channels    int     `json:"channels"`
-	BitrateKbps float64 `json:"bitrateKbps"`
-	Format      string  `json:"format"`
+	Path        string        `json:"path"`
+	Name        string        `json:"name"`
+	SizeBytes   int64         `json:"sizeBytes"`
+	DurationSec float64       `json:"durationSec"`
+	Width       int           `json:"width"`
+	Height      int           `json:"height"`
+	FPS         float64       `json:"fps"`
+	VideoCodec  string        `json:"videoCodec"`
+	AudioCodec  string        `json:"audioCodec"`
+	Channels    int           `json:"channels"`
+	BitrateKbps float64       `json:"bitrateKbps"`
+	Format      string        `json:"format"`
+	Streams     []MediaStream `json:"streams"`
 }
 
 // Estimate 按目标码率估算输出体积（MB）。
@@ -36,19 +48,27 @@ func (m MediaInfo) EstimateMB(bitrateKbps float64) float64 {
 
 type probeResult struct {
 	Format struct {
-		Duration string `json:"duration"`
-		Size     string `json:"size"`
-		BitRate  string `json:"bit_rate"`
+		Duration   string `json:"duration"`
+		Size       string `json:"size"`
+		BitRate    string `json:"bit_rate"`
 		FormatName string `json:"format_name"`
 	} `json:"format"`
 	Streams []struct {
-		CodecType string `json:"codec_type"`
-		CodecName string `json:"codec_name"`
-		Width     int    `json:"width"`
-		Height    int    `json:"height"`
-		Channels  int    `json:"channels"`
+		Index        int    `json:"index"`
+		CodecType    string `json:"codec_type"`
+		CodecName    string `json:"codec_name"`
+		Width        int    `json:"width"`
+		Height       int    `json:"height"`
+		Channels     int    `json:"channels"`
 		AvgFrameRate string `json:"avg_frame_rate"`
 		RFrameRate   string `json:"r_frame_rate"`
+		Tags         struct {
+			Language string `json:"language"`
+			Title    string `json:"title"`
+		} `json:"tags"`
+		Disposition struct {
+			Default int `json:"default"`
+		} `json:"disposition"`
 	} `json:"streams"`
 }
 
@@ -82,7 +102,16 @@ func Probe(path string) (MediaInfo, error) {
 	}
 	info.Format = p.Format.FormatName
 
+	info.Streams = []MediaStream{}
 	for _, s := range p.Streams {
+		ms := MediaStream{
+			Index: s.Index, Type: s.CodecType, Codec: s.CodecName,
+			Language: s.Tags.Language, Title: s.Tags.Title,
+			Channels: s.Channels, Default: s.Disposition.Default == 1,
+		}
+		if ms.Type == "video" || ms.Type == "audio" || ms.Type == "subtitle" {
+			info.Streams = append(info.Streams, ms)
+		}
 		switch s.CodecType {
 		case "video":
 			if info.Width == 0 { // 取第一条视频流

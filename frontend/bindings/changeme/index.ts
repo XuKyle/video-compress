@@ -7,11 +7,19 @@ export {
 };
 
 export type {
+    AppSettings,
     CompressCancelled,
     CompressError,
     CompressOptions,
     CompressProgress,
     CompressResult,
     FilesDroppedEvent,
-    MediaInfo
+    HWEncoder,
+    MediaInfo,
+    MediaStream,
+    PlatformInfo,
+    QualityScore,
+    TrialRequest,
+    TrialResult,
+    UserPreset
 } from "./models.js";
