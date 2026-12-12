@@ -571,10 +571,7 @@ function App() {
     >
       <header className="topbar">
         <div className="brand-mark">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <path d="M12 3v12M12 15l-4-4M12 15l4-4" strokeLinecap="round" strokeLinejoin="round" />
-            <rect x="3" y="17" width="18" height="3" rx="1" />
-          </svg>
+          <img src="/brand.png" alt="视频压缩" draggable={false} />
         </div>
         <div className="brand-text">
           <h1>视频压缩</h1>

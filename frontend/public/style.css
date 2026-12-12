@@ -51,13 +51,11 @@ body {
   --wails-draggable: drag;
 }
 .brand-mark {
-  width: 34px; height: 34px; border-radius: 10px; flex: 0 0 auto;
-  background: linear-gradient(145deg, #6366f1, #4338ca);
-  display: flex; align-items: center; justify-content: center; color: #fff;
-  box-shadow: 0 2px 6px rgba(79, 70, 229, .28);
+  width: 34px; height: 34px; border-radius: 9px; flex: 0 0 auto;
+  display: flex; align-items: center; justify-content: center;
   --wails-draggable: no-drag;
 }
-.brand-mark svg { width: 19px; height: 19px; }
+.brand-mark img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .brand-text { display: flex; flex-direction: column; line-height: 1.25; --wails-draggable: no-drag; }
 .topbar h1 { font-size: 15px; font-weight: 650; margin: 0; letter-spacing: -.01em; }
 .topbar .subtitle { font-size: 11px; color: var(--faint); }
@@ -73,13 +71,14 @@ body {
 .dot.err { background: var(--danger); box-shadow: 0 0 0 3px rgba(225, 29, 72, .14); }
 
 .main { flex: 1 1 auto; overflow-y: auto; padding: 22px 26px 24px; }
-.wrap { max-width: 1180px; margin: 0 auto; }
+/* 默认窗口（<1300px）基本铺满；窗口放大后内容同步变宽，避免两侧空白过大 */
+.wrap { width: 100%; max-width: clamp(1180px, 90vw, 1600px); margin: 0 auto; }
 
 /* ============ 双栏布局 ============ */
 .layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 348px;
-  gap: 16px; align-items: stretch;
+  grid-template-columns: minmax(0, 1fr) clamp(348px, 25vw, 420px);
+  gap: clamp(16px, 1.1vw, 22px); align-items: stretch;
 }
 .col-main { min-width: 0; display: flex; flex-direction: column; }
 .col-main:not(.has-items) { min-height: calc(100vh - 152px); }
@@ -106,7 +105,7 @@ body {
   cursor: pointer; box-shadow: var(--shadow-sm);
 }
 .dropzone.empty {
-  flex: 1; min-height: 320px;
+  flex: 1 1 auto; min-height: 320px;
   display: flex; flex-direction: column; align-items: center; justify-content: center;
 }
 .dropzone:hover { border-color: var(--accent); background: var(--accent-soft); }
