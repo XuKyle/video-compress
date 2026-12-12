@@ -395,7 +395,11 @@ function App() {
   const osName = platform?.os === 'windows' ? 'Windows' : platform?.os === 'linux' ? 'Linux' : 'macOS'
 
   return (
-    <div className="app" data-file-drop-target>
+    <div
+      className="app"
+      data-file-drop-target
+      style={{ '--traffic-safe': platform?.os === 'darwin' ? '70px' : '0px' } as React.CSSProperties}
+    >
       <header className="topbar">
         <div className="brand-mark">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -403,8 +407,10 @@ function App() {
             <rect x="3" y="17" width="18" height="3" rx="1" />
           </svg>
         </div>
-        <h1>视频压缩</h1>
-        <span className="subtitle">H.265 / AV1 · 本地处理，不上传</span>
+        <div className="brand-text">
+          <h1>视频压缩</h1>
+          <span className="subtitle">H.265 / AV1 · 本地处理，不上传</span>
+        </div>
         <div className="tool-status">
           <span className={`dot ${toolsErr ? 'err' : tools ? 'ok' : ''}`} />
           {toolsErr ? 'FFmpeg 不可用' : tools ? `FFmpeg ${tools} · ${osName}` : '检测中…'}
