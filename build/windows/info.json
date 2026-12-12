@@ -5,11 +5,11 @@
 	"info": {
 		"0409": {
 			"ProductVersion": "0.1.0",
-			"CompanyName": "My Company",
-			"FileDescription": "A videocompress application",
-			"LegalCopyright": "© 2026, My Company",
-			"ProductName": "Video Compress",
-			"Comments": "This is a comment"
+			"CompanyName": "XuKyle",
+			"FileDescription": "Local video compressor: H.265 / AV1, batch jobs, trial encode and quality scoring",
+			"LegalCopyright": "(c) 2026 XuKyle",
+			"ProductName": "VideoCompress",
+			"Comments": "Local video compression tool. All processing happens on this machine."
 		}
 	}
 }

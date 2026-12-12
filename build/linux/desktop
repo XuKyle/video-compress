@@ -1,13 +1,13 @@
 [Desktop Entry]
 Version=1.0
-Name=Video Compress
-Comment=A videocompress application
+Name=VideoCompress
+Comment=Local video compressor: H.265 / AV1, batch jobs, trial encode and quality scoring
 # The Exec line includes %u to pass the URL to the application
-Exec=/usr/local/bin/videocompress %u
+Exec=/usr/local/bin/VideoCompress %u
 Terminal=false
 Type=Application
-Icon=videocompress
+Icon=VideoCompress
 Categories=Utility;
-StartupWMClass=videocompress
+StartupWMClass=VideoCompress
 
  
