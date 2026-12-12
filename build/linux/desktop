@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Name=Video Compress
+Comment=A videocompress application
+# The Exec line includes %u to pass the URL to the application
+Exec=/usr/local/bin/videocompress %u
+Terminal=false
+Type=Application
+Icon=videocompress
+Categories=Utility;
+StartupWMClass=videocompress
+
+ 
